@@ -58,7 +58,7 @@ function renderTabRoot(tab: TabId): React.ReactNode {
   }
 }
 
-function renderRouteScreen(route: Route): React.ReactNode {
+function renderRouteScreen(route: Route, focused: boolean): React.ReactNode {
   switch (route.name) {
     case "illust":
       return <IllustDetailScreen illustID={route.id} seed={route.seed} />
@@ -91,7 +91,7 @@ function renderRouteScreen(route: Route): React.ReactNode {
     case "pixivision":
       return <PixivisionDetailScreen articleID={route.id} seed={route.seed} />
     case "series":
-      return <SeriesDetailScreen kind={route.kind} seriesID={route.id} />
+      return <SeriesDetailScreen kind={route.kind} seriesID={route.id} focused={focused} />
     case "tagFeed":
       return <TagFeedScreen tag={route.tag} kind={route.kind} />
     case "relatedIllust":
@@ -183,7 +183,7 @@ export function AppShell() {
                     ]}
                     pointerEvents={isTop ? "auto" : "none"}
                   >
-                    {renderRouteScreen(entry.route)}
+                    {renderRouteScreen(entry.route, isTabActive && isTop)}
                   </View>
                 )
               })}

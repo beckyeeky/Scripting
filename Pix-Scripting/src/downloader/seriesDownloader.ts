@@ -22,6 +22,8 @@ import { buildTranslatedNovelSource, novelTranslationExportIssue } from "../stor
 import { resolveEffectiveUID } from "../store/dataDirectory"
 import { loadNovelReaderSettings, type NovelTranslationTargetLanguage } from "../store/novelReaderSettings"
 
+import type { PixivNovel } from "../types"
+
 export interface NovelSeriesExportOptions {
   mode?: "original" | "translated"
   targetLanguage?: NovelTranslationTargetLanguage
@@ -66,7 +68,7 @@ export async function downloadEntireNovelSeries(
           onProgress?.(initMsg, 0, 1)
           pipeline.reportPrepare(0, 1, initMsg)
 
-          const allNovels: any[] = []
+          const novelsById = new Map<number, PixivNovel>()
           let seriesTitle = fallbackTitle || ""
           let seriesCaption: string | undefined
           let seriesCoverUrl: string | undefined
@@ -80,26 +82,27 @@ export async function downloadEntireNovelSeries(
               page.novel_series_detail.cover_image_urls?.large ||
               page.novel_series_detail.cover_image_urls?.medium
           }
-          if (Array.isArray(page?.novels)) {
-            allNovels.push(...page.novels)
-          }
-
-          while (page?.next_url) {
+          const cursors = new Set<string>()
+          while (page) {
+            for (const novel of page.novels ?? []) {
+              if (!novelsById.has(novel.id)) novelsById.set(novel.id, novel)
+            }
+            const nextURL = page.next_url
+            if (!nextURL) break
+            if (cursors.has(nextURL)) throw new Error("目录分页重复，请重试")
+            cursors.add(nextURL)
             await token.checkOrWait()
             checkTranslationOwner()
-            const nextURL = page.next_url
             page = await session.call((tokenVal) => nextNovelSeries(nextURL, tokenVal))
-            if (Array.isArray(page?.novels)) {
-              allNovels.push(...page.novels)
-            }
+            if (!page || !Array.isArray(page.novels)) throw new Error("无法读取完整目录，请重试")
           }
-
+          const allNovels = [...novelsById.values()]
           if (allNovels.length === 0) {
             throw new Error("未获取到该系列的章节内容")
           }
 
-          // 保证按系列正序排列（从第一话开始）
-          allNovels.sort((a, b) => (a.series?.series_order ?? a.id) - (b.series?.series_order ?? b.id))
+          allNovels.sort((a, b) => (a.episode_number ?? a.series?.series_order ?? a.id) -
+            (b.episode_number ?? b.series?.series_order ?? b.id))
 
           const authorName = allNovels[0]?.user?.name || "Pixiv"
           const authorId = allNovels[0]?.user?.id

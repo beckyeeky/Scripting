@@ -140,17 +140,25 @@ for (const direction of ["horizontal", "vertical"]) {
   })
 }
 
-function seriesHarness({ incompleteId, fetchFailureId, missingTextId, accountChangeId, realStore = false } = {}) {
+function seriesHarness({
+  incompleteId, fetchFailureId, missingTextId, accountChangeId, realStore = false,
+  seriesId = 10, catalog, textSuffix = "", beforeViewer,
+} = {}) {
   const exported = [], inputs = [], taskErrors = []
   let uid = "fixture-user"
-  const novels = [2, 1].map(id => ({ id, title: `原题${id}`, caption: `简介${id}`,
-    series: { series_order: id }, user: { name: "作者" } }))
-  const sourceText = "[chapter:原章]\n原文正文\n[newpage]\n[uploadedimage:9]\n[pixivimage:123-2]\n[jump:1]"
+  const novels = (catalog ?? [[2, 2], [1, 1]]).map(([id, order]) => ({
+    id, title: `原题${id}`, caption: `简介${id}`,
+    series: { series_order: order }, user: { name: "作者" },
+  }))
+  const viewerCalls = []
+  const sourceText = "[chapter:原章]\n原文正文\n[newpage]\n[uploadedimage:9]\n[pixivimage:123-2]\n[jump:1]" + textSuffix
   const mocks = {
     "../api/pixiv": {
       novelSeries: async () => ({ novel_series_detail: { title: "系列" }, novels: novels.slice(0, 1), next_url: "next" }),
-      nextNovelSeries: async () => ({ novels: novels.slice(1) }),
+      nextNovelSeries: async () => ({ novels: catalog ? [...novels.slice(1), novels[0]] : novels.slice(1) }),
       novelViewerData: async id => {
+        viewerCalls.push(id)
+        await beforeViewer?.(id)
         if (id === fetchFailureId) throw new Error("正文请求失败")
         if (id === accountChangeId) uid = "another-user"
         return { text: id === missingTextId ? "" : sourceText,
@@ -206,8 +214,29 @@ function seriesHarness({ incompleteId, fetchFailureId, missingTextId, accountCha
     })
   }
   const downloader = load("Pix-Scripting/src/downloader/seriesDownloader.ts", mocks)
-  return { download: options => downloader.downloadEntireNovelSeries(10, "系列", undefined, options),
-    exported, inputs, taskErrors, sourceText, novels, store: mocks["../store/novelTranslation"],
+  const shared = "../../../../../../Pix-Scripting/src/"
+  const loadAndroidSeries = () => load("apps/android/src/app/features/novel/novelSeriesTranslation.ts", {
+    [shared + "api/aiService"]: mocks["../api/aiService"],
+    [shared + "api/pixiv"]: mocks["../api/pixiv"],
+    [shared + "api/session"]: mocks["../api/session"],
+    [shared + "store/customAI"]: { isCustomAIConfigured: () => true },
+    [shared + "store/dataDirectory"]: {
+      ...mocks["../store/dataDirectory"], pixivDataPath: (...parts) => ["/fixture", ...parts].join("/"),
+    },
+    [shared + "store/novelExport"]: novelExport,
+    [shared + "store/novelReaderSettings"]: {
+      ...mocks["../store/novelReaderSettings"], NOVEL_TRANSLATION_TARGETS: [{ id: "en", label: "English" }],
+    },
+    [shared + "store/novelTranslation"]: mocks["../store/novelTranslation"],
+    [shared + "store/safeFile"]: { recoverFile() {}, writeTextSafely: (file, value) => files.set(file, value) },
+    "./novelHtmlBuilder": load("apps/android/src/app/features/novel/novelHtmlBuilder.ts", {
+      [shared + "ui/novelInlineMarkup"]: load("Pix-Scripting/src/ui/novelInlineMarkup.ts"),
+      [shared + "ui/novelReaderRuntime"]: {},
+    }),
+  }, { FileManager: { existsSync: file => files.has(file), readAsStringSync: file => files.get(file) } })
+  return { download: options => downloader.downloadEntireNovelSeries(seriesId, "系列", undefined, options),
+    exported, inputs, taskErrors, sourceText, novels, viewerCalls, loadAndroidSeries,
+    store: mocks["../store/novelTranslation"],
     getTranslationCalls: () => translationCalls }
 }
 test("系列译文 EPUB 使用完整缓存译名、译介与正文，保留标记和章节顺序", async () => {
@@ -327,6 +356,76 @@ test("真实系列翻译入口生成的缓存可在清空内存会话后直接�
   assert.equal(harness.exported[0].chapters[0].caption, "译介1")
   assert.match(harness.exported[0].chapters[0].text, /译文正文/)
   assert.equal(harness.getTranslationCalls(), calls, "导出只读缓存，不触发新翻译")
+})
+
+test("Android 整系列翻译跨页去重，暂停后从磁盘继续，仅重试失败话并导出译文", async () => {
+  // Pixiv 29298362 是系列 16600082 的第一话。目录分布及正文使用合成数据。
+  const seriesId = 16600082
+  const first = 29298362, second = 102, third = 103
+  let failSecond = true
+  const harness = seriesHarness({
+    seriesId, realStore: true, catalog: [[third, 3], [second, 2], [first, 1]],
+    textSuffix: "\n" + "用于长篇回归的合成段落。".repeat(2400),
+    beforeViewer: id => { if (id === second && failSecond) throw new Error("正文请求失败") },
+  })
+  const confirm = async (count, language) => {
+    assert.equal(count, 3)
+    assert.equal(language, "en")
+    assert.deepEqual(harness.viewerCalls, [])
+    await assert.rejects(
+      new coordinator.NovelSeriesTranslation(seriesId, "fixture-user").run("start", () => assert.fail()),
+      /已有小说系列正在翻译/,
+    )
+    return true
+  }
+  let coordinator = harness.loadAndroidSeries()
+  let job = new coordinator.NovelSeriesTranslation(seriesId, "fixture-user")
+  let view
+  job.attach(next => {
+    view = next
+    if (view.progress?.episodes[0]?.status === "done") coordinator.pauseActiveNovelSeriesTranslation()
+  })
+  await job.run("start", confirm)
+  assert.deepEqual(harness.viewerCalls, [first])
+  assert.match(view.status, /已暂停/)
+  assert.ok(harness.sourceText.length * 3 > 60000)
+
+  harness.store.discardNovelTranslationSessions()
+  coordinator = harness.loadAndroidSeries()
+  job = new coordinator.NovelSeriesTranslation(seriesId, "fixture-user")
+  job.attach(next => { view = next })
+  const unexpectedConfirmation = async () => assert.fail("已确认的批次可直接继续")
+  await job.run("resume", unexpectedConfirmation)
+  assert.deepEqual(harness.viewerCalls, [first, second, third])
+  assert.deepEqual(Array.from(view.progress.episodes, item => item.status), ["done", "failed", "done"])
+
+  failSecond = false
+  await job.run("retry", unexpectedConfirmation)
+  assert.deepEqual(harness.viewerCalls, [first, second, third, second])
+  assert.deepEqual(Array.from(view.progress.episodes, item => item.status), ["done", "done", "done"])
+  const calls = harness.getTranslationCalls()
+  harness.store.discardNovelTranslationSessions()
+  await harness.download({ mode: "translated", targetLanguage: view.progress.language })
+  assert.deepEqual(Array.from(harness.exported[0].chapters, item => item.id), [first, second, third])
+  assert.match(harness.exported[0].chapters[2].text, /译文正文/)
+  assert.equal(harness.getTranslationCalls(), calls)
+})
+
+test("Android 系列任务切换账号后丢弃迟到正文，保留原账号的检查点", async () => {
+  const harness = seriesHarness({ realStore: true, accountChangeId: 2 })
+  const coordinator = harness.loadAndroidSeries()
+  const job = new coordinator.NovelSeriesTranslation(10, "fixture-user")
+  let view
+  job.attach(next => { view = next })
+  await job.run("start", async () => true)
+  assert.deepEqual(harness.viewerCalls, [1, 2])
+  assert.deepEqual(Array.from(view.progress.episodes, item => item.status), ["done", "pending"])
+  assert.equal(harness.getTranslationCalls(), 2)
+  assert.match(view.status, /已暂停/)
+
+  const otherJob = new coordinator.NovelSeriesTranslation(10, "another-user")
+  otherJob.attach(next => { view = next })
+  assert.equal(view.progress, null)
 })
 
 test("章节解析保留嵌套标题且未闭合的标记作为正文", () => {

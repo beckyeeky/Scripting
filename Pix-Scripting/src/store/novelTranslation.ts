@@ -102,7 +102,7 @@ function fingerprint(value: string): string {
   return Crypto.sha256(data).toHexString()
 }
 
-function modelIdentity(targetLanguage: NovelTranslationTargetLanguage): string {
+export function novelTranslationModelIdentity(targetLanguage: NovelTranslationTargetLanguage): string {
   if (!isCustomAIConfigured()) return targetLanguage === "zh-CN"
     ? "scripting-assistant"
     : `scripting-assistant:${targetLanguage}`
@@ -173,7 +173,7 @@ function mergeGlossary(series: string, novel: string): string {
 }
 
 const seriesGlossaries = new Map<string, string>()
-const CACHE_WRITE_WARNING = "本地译文缓存写入失败；当前会话可继续，退出后可能需要重新翻译"
+export const CACHE_WRITE_WARNING = "本地译文缓存写入失败；当前会话可继续，退出后可能需要重新翻译"
 
 export class NovelTranslationSession {
   private input: NovelTranslationInput
@@ -190,7 +190,7 @@ export class NovelTranslationSession {
     const targetLanguage = input.targetLanguage ?? "zh-CN"
     this.input = { ...input, targetLanguage }
     this.uid = resolveEffectiveUID()
-    this.model = modelIdentity(targetLanguage)
+    this.model = novelTranslationModelIdentity(targetLanguage)
     this.persistent = isCustomAIConfigured()
     const saved = this.persistent ? readStored(novelPath(this.uid, input.novelId, targetLanguage)) : null
     const source = fingerprint(input.text)
@@ -629,7 +629,7 @@ const resumeAfterMinimize = new Set<NovelTranslationSession>()
 
 export function getNovelTranslationSession(input: NovelTranslationInput): NovelTranslationSession {
   const owner = `${resolveEffectiveUID()}:${input.novelId}:`
-  const key = `${owner}${modelIdentity(input.targetLanguage ?? "zh-CN")}:${input.seriesId ?? 0}:${fingerprint(input.title)}:${fingerprint(input.caption ?? "")}:${fingerprint(input.text)}:${fingerprint(JSON.stringify(input.blocks))}`
+  const key = `${owner}${novelTranslationModelIdentity(input.targetLanguage ?? "zh-CN")}:${input.seriesId ?? 0}:${fingerprint(input.title)}:${fingerprint(input.caption ?? "")}:${fingerprint(input.text)}:${fingerprint(JSON.stringify(input.blocks))}`
   let session = sessions.get(key)
   if (!session) {
     // 同一本小说的新原文或新模型不得与旧请求同时写入同一个缓存文件。

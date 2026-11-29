@@ -25,6 +25,7 @@ export interface PixivUser {
 export interface PixivSeries {
   id: number
   title?: string | null
+  series_order?: number
 }
 
 export interface PixivWatchlistSeries {

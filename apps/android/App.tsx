@@ -38,6 +38,7 @@ import { AppShell } from "./src/app/navigation/AppShell"
 import { NavProvider } from "./src/app/navigation/NavContext"
 import { parseDeepLinkUrl } from "./src/app/navigation/routeParser"
 import { OverlayProvider, useOverlay } from "./src/app/overlay/OverlayHost"
+import { pauseActiveNovelSeriesTranslation } from "./src/app/features/novel/novelSeriesTranslation"
 import { openReverseImageSearch } from "./src/app/features/account/reverseImageSearchEntry"
 import { resolveIncomingIntent } from "./src/app/intents/shareIntent"
 import { LoginScreen } from "./src/app/screens/LoginScreen"
@@ -291,13 +292,18 @@ export default function App(): React.JSX.Element {
       const nextUID = resolveEffectiveUID()
       if (nextUID !== translationUID) {
         translationUID = nextUID
+        pauseActiveNovelSeriesTranslation()
         discardNovelTranslationSessions()
       }
     })
-    const stopAI = onCustomAIConfigChanged(() => discardNovelTranslationSessions())
+    const stopAI = onCustomAIConfigChanged(() => {
+      pauseActiveNovelSeriesTranslation()
+      discardNovelTranslationSessions()
+    })
 
     const sceneListener = (phase: "active" | "inactive" | "background") => {
       if (phase === "background") {
+        pauseActiveNovelSeriesTranslation()
         pauseAllNovelTranslations()
       } else if (phase === "active") {
         resumeMinimizedNovelTranslations()

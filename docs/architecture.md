@@ -107,6 +107,7 @@
   - `overlay/`（`OverlayHost.tsx`、`BookmarkDetailSheet.tsx`、`CommentsSheet.tsx`、`BlockWorkSheet.tsx`）：单一根级弹层宿主（零 RN `<Modal>` / `<SafeAreaView>`），统一承载 Sheet、ActionSheet、Dialog（桥接 `ScriptingDialog`）与 Toast。
   - `components/`：`PixImage`（同步磁盘命中 + URL 键控防 FlashList 回收闪烁 + 损坏缓存重试剔除）、`IllustMasonryFeed`、`NovelFeedList`、`usePixivFeed`、`UserPreviewRow`、`ScreenHeader`、`ChipBar`、`FormControls`、`StateViews`。
   - `screens/` 与 `features/{feeds,media,novel,account}/`：覆盖登录/网络设置、探索/排行/关注/搜索、插画详情/双指缩放图库/Ugoira 播放导出/Manga OCR/画师/特辑/系列/标签、小说详情/横竖排文库本 `PixNativeWebView` 阅读器/翻译与离线书库、我的/多账号/收藏/历史统计/下载管理/设置/AI 与 Grok OAuth/屏蔽/SauceNAO。
+  - `features/novel/novelSeriesTranslation.ts` 从完整系列目录按话调度共享翻译会话，把任务进度按账号和系列写到设备本地。每次继续翻译沿用任务语言，模型配置变化时重新确认。段落缓存由共享翻译会话管理，EPUB 导出读取同一缓存。页面失焦、应用进入后台或账号切换时暂停任务。
 - **无头 `"scripting"` 运行时（`apps/android/src/scripting/`）**：
   - `polyfills.ts` / `dataAndCrypto.ts`：完整 WHATWG `URL`/`URLSearchParams`、流式多字节 UTF-8 `TextDecoder`、`TextEncoder`、`AbortController`、`Data`（表驱动 Base64）、RFC 7578 `FormData`、CSPRNG 与 RFC 1321 MD5 / FIPS 180-4 SHA-256。
   - `fetchAndHttp.ts`：对接原生 `PixHttpModule`，支持 Pixiv 自定义请求头、`gzip`/`deflate` 解压、重定向规范处理（POST→GET、跨源鉴权剥离）、先订阅后发起的无竞态 SSE 流式读取与非 2xx JSON 透传。

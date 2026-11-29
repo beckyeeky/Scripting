@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import {
   ActivityIndicator,
   Pressable,
@@ -33,6 +33,13 @@ import {
   saveNovelSeriesOffline,
 } from "../../../../../../Pix-Scripting/src/store/novelSeriesOffline"
 import { buildOfflineImageTasks } from "../../../../../../Pix-Scripting/src/ui/novelOfflineCapture"
+import { resolveEffectiveUID } from "../../../../../../Pix-Scripting/src/store/dataDirectory"
+import type { NovelTranslationTargetLanguage } from "../../../../../../Pix-Scripting/src/store/novelReaderSettings"
+import {
+  NovelSeriesTranslation,
+  seriesTranslationLanguageLabel,
+  type SeriesTranslationView,
+} from "../novel/novelSeriesTranslation"
 import { parseNovelToChunks } from "../novel/novelHtmlBuilder"
 import type {
   PixivIllustration,
@@ -92,12 +99,16 @@ function mapSeriesItemToIllust(
   }
 }
 
+const subscribeToAuth = (listener: () => void) => session.onAuthChanged(listener)
+
 export function SeriesDetailScreen({
   kind,
   seriesID,
+  focused = true,
 }: {
   kind: "manga" | "novel"
   seriesID: number
+  focused?: boolean
 }) {
   const { colors, accent, accentSoft } = useAppTheme()
   const nav = useAppNav()
@@ -123,6 +134,28 @@ export function SeriesDetailScreen({
   const [taskStatus, setTaskStatus] = useState<string | null>(null)
   const offlineStopRef = useRef(false)
   const [offlineRunning, setOfflineRunning] = useState(false)
+
+  const uid = useSyncExternalStore(subscribeToAuth, resolveEffectiveUID)
+  const translation = useMemo(
+    () => kind === "novel" ? new NovelSeriesTranslation(seriesID, uid) : null,
+    [kind, seriesID, uid],
+  )
+  const [translationState, setTranslationState] = useState<{
+    job: NovelSeriesTranslation
+    view: SeriesTranslationView
+  } | null>(null)
+  useEffect(() => {
+    if (!focused || !translation) return
+    return translation.attach((view) => setTranslationState({ job: translation, view }))
+  }, [focused, translation])
+  const translationView = translationState?.job === translation ? translationState?.view : null
+  const translationProgress = translationView?.progress
+  const translating = Boolean(translationView?.running)
+  const episodes = translationProgress?.episodes ?? []
+  const failedEpisodes = episodes.filter((episode) => episode.status === "failed")
+  const translatedCount = episodes.filter((episode) => episode.status === "done").length
+  const hasPending = episodes.some((episode) => episode.status === "pending")
+  const translationComplete = episodes.length > 0 && translatedCount === episodes.length
 
   const loadSeries = useCallback(
     async (isRefresh: boolean) => {
@@ -322,8 +355,45 @@ export function SeriesDetailScreen({
     }
   }, [detailTitle, nextURL, novelDetail?.content_count, novelItems, offlineRunning, overlay, seriesID, taskStatus])
 
+  const runNovelExport = useCallback(async (
+    mode: "original" | "translated",
+    targetLanguage?: NovelTranslationTargetLanguage,
+  ) => {
+    if (taskStatus || translating) return
+    setTaskStatus(mode === "translated" ? "正在导出系列译文 EPUB…" : "正在导出系列 EPUB…")
+    try {
+      const out = await downloadEntireNovelSeries(seriesID, detailTitle, setTaskStatus, { mode, targetLanguage })
+      if (!out) {
+        overlay.showToast("导出未完成", "error")
+        return
+      }
+      const delivery = await deliverExportFile(out, { fallback: "none" })
+      const message = exportDeliveryMessage(delivery)
+      overlay.showToast(message?.text ?? "小说系列 EPUB 导出完成", message?.tone ?? "success")
+    } catch (err) {
+      overlay.showToast(err instanceof Error ? err.message : "EPUB 导出失败", "error")
+    } finally {
+      setTaskStatus(null)
+    }
+  }, [detailTitle, overlay, seriesID, taskStatus, translating])
+
+  const runSeriesTranslation = async () => {
+    if (!focused || !translation || taskStatus || translating) return
+    try {
+      await translation.run(hasPending ? "resume" : failedEpisodes.length ? "retry" : "start", (count, language) =>
+        overlay.confirm({
+          title: "翻译整个系列",
+          message: `《${detailTitle}》目录共 ${count} 话，目标语言为${seriesTranslationLanguageLabel(language)}。将使用已配置的文本模型，可能产生费用。`,
+          confirmLabel: "开始翻译",
+        }),
+      )
+    } catch (err) {
+      overlay.showToast(err instanceof Error ? err.message : "系列翻译失败", "error")
+    }
+  }
+
   const openDownloadMenu = useCallback(async () => {
-    if (taskStatus) return
+    if (taskStatus || translating) return
     if (kind === "manga") {
       const choice = await overlay.presentActionSheet({
         title: `下载漫画系列 · ${detailTitle}`,
@@ -372,27 +442,7 @@ export function SeriesDetailScreen({
       if (choice === 0) {
         void runSaveNovelSeriesOffline()
       } else if (choice === 1 || choice === 2) {
-        const mode = choice === 1 ? "original" : "translated"
-        setTaskStatus(mode === "translated" ? "正在导出系列译文 EPUB…" : "正在导出系列 EPUB…")
-        try {
-          const out = await downloadEntireNovelSeries(
-            seriesID,
-            detailTitle,
-            (msg) => setTaskStatus(msg),
-            { mode },
-          )
-          if (out) {
-            const delivery = await deliverExportFile(out, { fallback: "none" })
-            const message = exportDeliveryMessage(delivery)
-            overlay.showToast(message?.text ?? "小说系列 EPUB 导出完成", message?.tone ?? "success")
-          } else {
-            overlay.showToast("导出未完成", "error")
-          }
-        } catch (err: any) {
-          overlay.showToast(err?.message ?? "EPUB 导出失败", "error")
-        } finally {
-          setTaskStatus(null)
-        }
+        await runNovelExport(choice === 1 ? "original" : "translated", translationProgress?.language)
       } else if (choice === 3) {
         await shareItems([`https://www.pixiv.net/novel/series/${seriesID}`])
       } else if (choice === 4) {
@@ -400,7 +450,7 @@ export function SeriesDetailScreen({
         overlay.showToast(`已复制系列 ID: ${seriesID}`, "success")
       }
     }
-  }, [detailAuthor?.id, detailTitle, kind, mangaDetail?.url, overlay, runSaveNovelSeriesOffline, seriesID, taskStatus])
+  }, [detailAuthor?.id, detailTitle, kind, mangaDetail?.url, overlay, runNovelExport, runSaveNovelSeriesOffline, seriesID, taskStatus, translating, translationProgress?.language])
 
   const displayedManga = useMemo(
     () => (ascending ? mangaItems : [...mangaItems].reverse()),
@@ -516,7 +566,7 @@ export function SeriesDetailScreen({
 
           <Pressable
             onPress={() => void openDownloadMenu()}
-            disabled={Boolean(taskStatus)}
+            disabled={Boolean(taskStatus) || translating}
             style={[
               styles.secondaryBtn,
               { backgroundColor: colors.fill, borderColor: colors.glassBorder },
@@ -525,6 +575,61 @@ export function SeriesDetailScreen({
             <Text style={[styles.secondaryBtnText, { color: colors.text }]}>↓ 整本导出</Text>
           </Pressable>
         </View>
+        {translation ? (
+          <View style={styles.translationPanel}>
+            {(translationProgress || translationView?.status) ? (
+              <Text accessibilityLiveRegion="polite" style={[styles.taskBannerText, { color: colors.textSecondary }]}>
+                {[
+                  translationProgress
+                    ? `${seriesTranslationLanguageLabel(translationProgress.language)} · 已完成 ${translatedCount}/${episodes.length} 话${failedEpisodes.length ? ` · 失败 ${failedEpisodes.length} 话` : ""}`
+                    : null,
+                  translationView?.status,
+                ].filter(Boolean).join("\n")}
+              </Text>
+            ) : null}
+            {failedEpisodes.length > 0 && !translating ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={async () => {
+                  const choice = await overlay.presentActionSheet({
+                    title: "翻译失败的章节",
+                    actions: failedEpisodes.map((episode) => ({
+                      label: `第 ${episode.number} 话《${episode.title}》\n${episode.error}`,
+                    })),
+                  })
+                  if (choice != null && failedEpisodes[choice]) {
+                    nav.push({ name: "novel", id: failedEpisodes[choice].id })
+                  }
+                }}
+              >
+                <Text style={[styles.secondaryBtnText, { color: accent }]}>查看失败章节</Text>
+              </Pressable>
+            ) : null}
+            <View style={styles.translationActions}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={Boolean(taskStatus)}
+                onPress={() => translating ? translation.pause() : void runSeriesTranslation()}
+                style={[styles.secondaryBtn, { backgroundColor: accentSoft, borderColor: colors.glassBorder }]}
+              >
+                <Text style={[styles.secondaryBtnText, { color: accent }]}>
+                  {translating ? "暂停翻译" : hasPending ? "继续翻译" : failedEpisodes.length
+                    ? "重试失败章节" : translationComplete ? "检查并补译" : "翻译整个系列"}
+                </Text>
+              </Pressable>
+              {translationComplete && !translating ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={Boolean(taskStatus)}
+                  onPress={() => void runNovelExport("translated", translationProgress?.language)}
+                  style={[styles.secondaryBtn, { backgroundColor: colors.fill, borderColor: colors.glassBorder }]}
+                >
+                  <Text style={[styles.secondaryBtnText, { color: colors.text }]}>导出译文 EPUB</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
       </View>
     </View>
   )
@@ -660,9 +765,12 @@ const styles = StyleSheet.create({
   },
   actionRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     gap: 8,
   },
+  translationPanel: { gap: 8 },
+  translationActions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   actionBtn: {
     flex: 1,
     paddingVertical: 9,
