@@ -1,6 +1,26 @@
 # 项目交接
 
-## 当前发布：Android 预览版 v1.8.14.4-alpha.8（2026-11-29，已发布）
+## 当前发布：Android 预览版 v1.8.14.4-alpha.9（2026-11-29，已提交待 CI/CD）
+
+- **问题现象与定位**：Android 17（API 37）`v1.8.14.4-alpha.8`（构建号 8）阅读在线小说 `https://www.pixiv.net/novel/show.php?id=29298362` 时，横排与竖排下插图位置在显示「插图加载中…」后均变成空白（无图片也无重试卡片），导出 EPUB 正常带图，诊断日志 `recentErrors` 为空。根因为：旧实现先将占位替换为 `<img>` 再等待加载、缺乏 `onload` 校验与超时回退，`.local` 虚拟域名、`historyUrl = null` 与响应头缺失可能导致代理加载被系统/WebView 拦截或静默失败，且竖排 `.image-block` 继承 `vertical-rl` 导致 flex 图片尺寸塌陷。
+- **修改内容**：
+  - `apps/android/android/app/src/main/java/com/pixscripting/PixWebViewManager.kt`：虚拟基址/代理域名由 `appassets.pixscripting.local` 切换为 `appassets.androidplatform.net`；`loadDataWithBaseURL` 将 `historyUrl` 设为 `docUrl`；`allowedImageRoots` 补充 `applicationContext` 的 `filesDir`/`cacheDir` 规范路径并去重；本地代理响应补充 `Content-Type`、`Content-Length`、`Cache-Control: no-store`、`Access-Control-Allow-Origin: *`、`Cross-Origin-Resource-Policy: cross-origin`、`X-Content-Type-Options: nosniff`；显式开启 `loadsImagesAutomatically = true`、`blockNetworkImage = false`；在 `__PixAndroidWebBridge` 新增沙盒校验的 `@JavascriptInterface fun readLocalImageDataUrl(rawPath)`（16 MiB 上限、魔数识别 MIME）作为无网络 data URL 回退通道。
+  - `apps/android/src/app/features/novel/novelEmbeddedImages.ts`：`PIX_WEBVIEW_LOCAL_IMAGE_URL` 更新为 `https://appassets.androidplatform.net/__pix_local_img__`。
+  - `apps/android/src/app/features/novel/novelHtmlBuilder.ts`：新增 `window.applyNovelImage` 两级加载器（确认 `onload` 且 `naturalWidth > 0 && naturalHeight > 0` 前始终保留 `.novel-img-placeholder`；Tier 1 请求本地代理 URL + 2500ms 看门狗 -> 失败/超时/零尺寸自动切 Tier 2 调用 `readLocalImageDataUrl` + 6000ms 看门狗 -> 双重失败才显示 `.novel-img-error` 重试卡片；按 `chunkId` 递增令牌防并发乱序；挂载后 `requestAnimationFrame` 检查 `getBoundingClientRect` 并在 `0x0` 布局塌陷时自愈兜底）；统一通过 `window.applyNovelImage` 注入 `initialImages`；修复竖排 `.image-block`（`writing-mode: horizontal-tb; height: 100%; flex-shrink: 0`）与 `.novel-img` 最小尺寸约束。
+  - `apps/android/src/app/features/novel/NovelReaderScreen.tsx`：`offlineInitialImages`、`loadedImagesRef` 与 `buildNovelImagePatchScript` 携带 `localPath`；记录 Tier 2 回退与 `zero-layout-rect` 自愈时的 `NOVEL_IMAGE_DIAG` 诊断事件，并在 `NOVEL_IMAGE_DECODE_ERROR` 中补充 `stage` 阶段信息。
+  - `apps/android/tests/android-novel-embedded-images.test.cjs`：同步代理/桥接契约断言，新增 VM 行为回归测试覆盖 Tier 1 成功、Tier 1 `onerror` 回退 Tier 2、2500ms 超时回退 Tier 2、双重失败错误卡片及 `rAF` `0x0` 自愈。
+- **已验证（本地，最终代码修改后）**：
+  - `npm --prefix apps/android run typecheck`（`tsc --noEmit`）：0 错误。
+  - `node --test apps/android/tests/*.test.cjs`：142/142 通过（0 失败，0 跳过）。
+  - `npm --prefix apps/android run bundle:check`：Metro 生产模式打包通过。
+  - `node scripts/syntax-check.cjs`：203 个文件，0 语法错误。
+  - 根目录 `npm test`：沙盒内 236/237 通过；仅 `tests/scripting-menu-text.test.cjs` 因 worktree 父目录 `.git` 位于沙盒挂载外导致 `git show` 无法执行（`Pix-Scripting/` 本轮未改动）。
+- **未验证**：
+  - Kotlin Gradle 编译与 APK 打包（本地无 JDK/Android SDK，需通过 GitHub Actions CI 验证）。
+  - Android 17（API 37）真机针对小说 `29298362` 的横排/竖排实测，以及查看是否触发 `NOVEL_IMAGE_DIAG` 诊断记录。
+- **下一步**：等待 GitHub Actions `Build Android APK` 与 `Release Android APK`（标签 `android-v1.8.14.4-alpha.9`）完成后，在 Android 17 真机安装验证小说 `29298362` 横排/竖排插图显示与诊断输出。
+
+## 历史发布：Android 预览版 v1.8.14.4-alpha.8（2026-11-29，已发布）
 
 - 标签 `android-v1.8.14.4-alpha.8` 指向 `463c0db`（功能修复提交 `9fee0f0`）。分支 CI `Build Android APK`（Run `46222527287`，含 Debug APK Gradle 编译）与签名发布 CD `Release Android APK`（Run `46222528837`）均通过。
 - Release 附件为 `Pix-Scripting-Android.apk`、`SHA256SUMS` 与 `mapping.txt`。已回下载校验：`sha256sum -c SHA256SUMS`（APK 与 `mapping.txt` 均 `OK`）与 `unzip -tq Pix-Scripting-Android.apk` 通过。
