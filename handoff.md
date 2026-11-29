@@ -1,6 +1,27 @@
 # 项目交接
 
-## 当前发布：Android 预览版 v1.8.14.4-alpha.7（2026-11-29，已发布）
+## 当前发布：Android 预览版 v1.8.14.4-alpha.8（2026-11-29，已发布）
+
+- 标签 `android-v1.8.14.4-alpha.8` 指向 `463c0db`（功能修复提交 `9fee0f0`）。分支 CI `Build Android APK`（Run `46222527287`，含 Debug APK Gradle 编译）与签名发布 CD `Release Android APK`（Run `46222528837`）均通过。
+- Release 附件为 `Pix-Scripting-Android.apk`、`SHA256SUMS` 与 `mapping.txt`。已回下载校验：`sha256sum -c SHA256SUMS`（APK 与 `mapping.txt` 均 `OK`）与 `unzip -tq Pix-Scripting-Android.apk` 通过。
+- `Pix-Scripting-Android.apk` 大小 `23,172,996` 字节，SHA-256 为 `ad0c077f904997a46d05ce3084891ce518bcb3d3055c54bc6d33e8ef20d5d030`；`mapping.txt` 大小 `11,175,025` 字节，SHA-256 为 `fee6dca7f6a99b717d74ec6183805141b25dca6494ad3dbce07d5979398df2e9`。包名 `com.pixscripting.preview`，构建号 8。
+- 已确认为 GitHub 预发布（`isPrerelease=true`、`isDraft=false`），正式最新版仍为 iOS `v1.8.22.1-pixivreader`。
+- [安装与发布说明](https://github.com/beckyeeky/Scripting/releases/tag/android-v1.8.14.4-alpha.8)
+
+## Android 小说插图加载修复（2026-11-29，已随 alpha.8 发布）
+
+- **本地沙盒图片流式代理与代际 URL 隔离（`apps/android/android/app/src/main/java/com/pixscripting/PixWebViewManager.kt`）**：
+  - `PixManagedWebView` 在 `shouldInterceptRequest` 拦截 `https://appassets.pixscripting.local/__pix_local_img__?p=...`，校验规范路径位于 `filesDir`/`cacheDir` 沙盒内并通过文件魔数识别真实图片 MIME（JPEG/PNG/GIF/WebP/AVIF/HEIC/BMP），直接流式返回 `WebResourceResponse`；非图片或损坏文件返回 415 触发 `img.onerror`。
+  - `loadDataWithBaseURL` 改用按代际隔离的 `https://appassets.pixscripting.local/doc/<generation>`，`onPageFinished` 按完整段精确匹配当前代际，防止旧文档完成回调提前冲刷新代际 JS 补丁。
+- **内嵌插图解析、并发下载与失败重试（`apps/android/src/app/features/novel/novelEmbeddedImages.ts`、`novelHtmlBuilder.ts`、`NovelReaderScreen.tsx`、`NovelDetailScreen.tsx`）**：
+  - 移除阅读器 WebView 的 Base64 往返与 HTML 内联 data URL，离线初始化与在线下载后均通过本地拦截 URL 注入，且 `buildNovelImagePatchScript` 只插值一次 URL 并保留崩溃重建记忆。
+  - 统一 `extractTextEmbeddedImages` 合并 `detail` 与 `viewer` 的内嵌插图字典；当离线书库或快速跳转进入阅读器缺失 `textEmbeddedImages` 时，单飞懒加载 `novelViewerData` 补全；支持 `[uploadedimage:]` 与 `[pixivimage:]` 多级分辨率 URL 降级回退、3 并发池高优先级（`-1000`）下载与 `novel_image_id` 数字/字符串兼容。
+  - 新增 `recordDiagnosticError` 错误上报、`onerror` 自动清缓存重试一次及网页内可点击重试卡片（不触发 HUD 或误跳插画页），修复竖排模式下占位/报错/图注的方向排版。
+- **已验证（本地回归 + 云端 CI/CD 编译与签名打包 + 产物回下载）**：
+  - `apps/android` `tsc --noEmit`：0 错误；`node --test apps/android/tests/*.test.cjs`：141/141 通过（含新增 `apps/android/tests/android-novel-embedded-images.test.cjs` 7 项回归）；`npm --prefix apps/android run bundle:check`：Metro 生产模式打包通过；CI/CD 中根 `npm test`、语法检查与 Gradle Debug/Release Kotlin 编译全部通过。
+- **未验证**：真机上真实 `[uploadedimage:]` / `[pixivimage:]` 小说、离线插图显示、竖排插图与点击重试交互待安装 `alpha.8` 实机验收。
+
+## 上一版：Android 预览版 v1.8.14.4-alpha.7（2026-11-29，已发布）
 
 - 标签 `android-v1.8.14.4-alpha.7` 指向 `fad6cff`。签名发布工作流 `46214779305` 与分支构建 `46214777096` 均通过。
 - 小说系列页新增整系列翻译、暂停续跑、仅重试失败话与译文 EPUB 导出。真机与实际模型请求待验收。
