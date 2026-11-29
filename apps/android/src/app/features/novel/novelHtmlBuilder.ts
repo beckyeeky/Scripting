@@ -134,13 +134,16 @@ function processLineIntoNovelItems(
       cursor = UP_IMG_INLINE.lastIndex
       flushTextBuffer(state)
       const imageId = match[1].trim()
-      const info = textEmbeddedImages
-        ? textEmbeddedImages[imageId] ||
-          (textEmbeddedImages as any)[Number(imageId)] ||
-          Object.values(textEmbeddedImages).find(
-            (img: any) => img?.novelImageId === imageId || img?.id === imageId,
-          )
-        : undefined
+      const info =
+        textEmbeddedImages && typeof textEmbeddedImages === "object"
+          ? textEmbeddedImages[imageId] ||
+            (textEmbeddedImages as any)[Number(imageId)] ||
+            Object.values(textEmbeddedImages).find((img: any) => {
+              if (!img) return false
+              const candidateId = img.novelImageId ?? img.novel_image_id ?? img.id
+              return candidateId != null && String(candidateId) === String(imageId)
+            })
+          : undefined
       state.items.push({
         type: "uploadedimage",
         id: `up-${imageId}-${state.items.length}`,
@@ -473,13 +476,12 @@ export function buildNovelReaderHtml(opts: BuildNovelReaderHtmlOptions): string 
 
     if (chunk.type === "uploadedimage") {
       const initialSrc = opts.initialImages?.[chunk.id]
+      const chunkIdAttr = escapeNovelHtml(chunk.id)
       const imgTag = initialSrc
-        ? `<img class="novel-img" src="${escapeNovelHtml(initialSrc)}" alt="插图" />`
+        ? `<img class="novel-img" src="${escapeNovelHtml(initialSrc)}" alt="插图" onerror="window.handleNovelImageError && window.handleNovelImageError('${chunkIdAttr}', this.src)" />`
         : `<div class="novel-img-placeholder">插图加载中…</div>`
       bodyParts.push(
-        `<figure id="${escapeNovelHtml(chunk.id)}" class="image-block" data-chunk-id="${escapeNovelHtml(
-          chunk.id,
-        )}" data-chunk-index="${idx}" data-page="${page}" data-image-kind="uploaded">${imgTag}</figure>`,
+        `<figure id="${chunkIdAttr}" class="image-block" data-chunk-id="${chunkIdAttr}" data-chunk-index="${idx}" data-page="${page}" data-image-kind="uploaded">${imgTag}</figure>`,
       )
       continue
     }
@@ -487,13 +489,12 @@ export function buildNovelReaderHtml(opts: BuildNovelReaderHtmlOptions): string 
     if (chunk.type === "pixivimage") {
       const illustId = chunk.illustId || 0
       const initialSrc = opts.initialImages?.[chunk.id]
+      const chunkIdAttr = escapeNovelHtml(chunk.id)
       const imgTag = initialSrc
-        ? `<img class="novel-img" src="${escapeNovelHtml(initialSrc)}" alt="插画 ${illustId}" />`
+        ? `<img class="novel-img" src="${escapeNovelHtml(initialSrc)}" alt="插画 ${illustId}" onerror="window.handleNovelImageError && window.handleNovelImageError('${chunkIdAttr}', this.src)" />`
         : `<div class="novel-img-placeholder">Pixiv 插画 #${illustId} 加载中…</div>`
       bodyParts.push(
-        `<figure id="${escapeNovelHtml(chunk.id)}" class="image-block pixiv-illust-block" data-chunk-id="${escapeNovelHtml(
-          chunk.id,
-        )}" data-chunk-index="${idx}" data-page="${page}" data-illust-id="${illustId}" onclick="handleOpenIllust(${illustId})">${imgTag}<figcaption class="novel-img-caption">点击查看插画 #${illustId}</figcaption></figure>`,
+        `<figure id="${chunkIdAttr}" class="image-block pixiv-illust-block" data-chunk-id="${chunkIdAttr}" data-chunk-index="${idx}" data-page="${page}" data-illust-id="${illustId}" onclick="handleOpenIllust(${illustId})">${imgTag}<figcaption class="novel-img-caption">点击查看插画 #${illustId}</figcaption></figure>`,
       )
       continue
     }
@@ -594,6 +595,7 @@ export function buildNovelReaderHtml(opts: BuildNovelReaderHtmlOptions): string 
       justify-content: center;
     }
     .novel-img {
+      display: block;
       max-height: calc(100vh - var(--safe-top) - var(--safe-bottom) - 100px);
       max-width: 82vw;
       object-fit: contain;
@@ -654,6 +656,7 @@ export function buildNovelReaderHtml(opts: BuildNovelReaderHtmlOptions): string 
       text-align: center;
     }
     .novel-img {
+      display: block;
       max-width: 100%;
       max-height: 75vh;
       object-fit: contain;
@@ -773,17 +776,48 @@ export function buildNovelReaderHtml(opts: BuildNovelReaderHtmlOptions): string 
       cursor: pointer;
     }
     .novel-img-placeholder {
+      writing-mode: horizontal-tb;
+      -webkit-writing-mode: horizontal-tb;
       padding: 20px 14px;
       border-radius: 10px;
       background: var(--card-color);
       border: 1px dashed var(--border-color);
       color: var(--muted-color);
       font-size: 0.85em;
+      text-align: center;
+    }
+    .novel-img-error {
+      writing-mode: horizontal-tb;
+      -webkit-writing-mode: horizontal-tb;
+      padding: 16px 14px;
+      border-radius: 10px;
+      background: var(--card-color);
+      border: 1px dashed var(--border-color);
+      color: var(--muted-color);
+      font-size: 0.85em;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      text-align: center;
+    }
+    .novel-img-retry-btn {
+      background: var(--card-color);
+      color: var(--accent-color);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 6px 14px;
+      font-size: 0.86em;
+      font-weight: 600;
+      cursor: pointer;
     }
     .novel-img-caption {
+      writing-mode: horizontal-tb;
+      -webkit-writing-mode: horizontal-tb;
       margin-top: 6px;
       font-size: 0.78em;
       color: var(--muted-color);
+      text-align: center;
     }
     .novel-end-mark {
       margin: 36px 0 12px 0;
@@ -824,6 +858,42 @@ ${NOVEL_READER_RUNTIME_JS}
       };
       window.handleOpenIllust = function (illustId) {
         if (illustId) postNovelMessage("openIllust", { illustId: illustId });
+      };
+      window.handleRetryNovelImage = function (chunkId) {
+        if (chunkId) postNovelMessage("retryNovelImage", { chunkId: chunkId });
+      };
+      window.renderNovelImageErrorBox = function (chunkId, reason) {
+        var fig = document.getElementById(chunkId);
+        if (!fig) return;
+        var existingImg = fig.querySelector("img.novel-img");
+        if (existingImg && existingImg.parentNode) existingImg.parentNode.removeChild(existingImg);
+        var ph = fig.querySelector(".novel-img-placeholder");
+        if (ph && ph.parentNode) ph.parentNode.removeChild(ph);
+        var errBox = fig.querySelector(".novel-img-error");
+        if (!errBox) {
+          errBox = document.createElement("div");
+          errBox.className = "novel-img-error";
+          var msg = document.createElement("span");
+          msg.className = "novel-img-error-text";
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "novel-img-retry-btn";
+          btn.textContent = "点击重试";
+          btn.onclick = function (ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            window.handleRetryNovelImage(chunkId);
+          };
+          errBox.appendChild(msg);
+          errBox.appendChild(btn);
+          fig.insertBefore(errBox, fig.firstChild);
+        }
+        var msgNode = errBox.querySelector(".novel-img-error-text");
+        if (msgNode) msgNode.textContent = reason || "插图加载失败";
+      };
+      window.handleNovelImageError = function (chunkId, src) {
+        if (!chunkId) return;
+        window.renderNovelImageErrorBox(chunkId, "插图解码失败，点击重试");
+        postNovelMessage("novelImageError", { chunkId: chunkId, src: src || "" });
       };
       window.handleJumpToPage = function (page) {
         var el = document.getElementById("page-" + page);
@@ -983,7 +1053,15 @@ ${NOVEL_READER_RUNTIME_JS}
         var target = e.target;
         while (target && target !== document.body) {
           var tag = (target.tagName || "").toUpperCase();
-          if (tag === "A" || tag === "BUTTON" || tag === "IMG" || (target.classList && target.classList.contains("pixiv-illust-block"))) {
+          if (
+            tag === "A" ||
+            tag === "BUTTON" ||
+            tag === "IMG" ||
+            (target.classList &&
+              (target.classList.contains("pixiv-illust-block") ||
+                target.classList.contains("novel-img-error") ||
+                target.classList.contains("novel-img-retry-btn")))
+          ) {
             return;
           }
           target = target.parentNode;
@@ -1088,32 +1166,93 @@ export function buildNovelTypographyPatchScript(
 
 export function buildNovelImagePatchScript(
   chunkId: string,
-  dataUrl: string,
+  imageSrc: string,
   anchorId?: string | null,
+  meta?: { title?: string; author?: string; illustId?: number },
 ): string {
+  const captionText =
+    meta?.title && meta?.author
+      ? `${meta.title} · ${meta.author}`
+      : meta?.title || (meta?.illustId ? `点击查看插画 #${meta.illustId}` : "")
   return `(() => {
-    const fig = document.getElementById(${JSON.stringify(chunkId)});
+    const chunkId = ${JSON.stringify(chunkId)};
+    const imgSrc = ${JSON.stringify(imageSrc)};
+    const anchorId = ${JSON.stringify(anchorId ?? null)};
+    const captionText = ${JSON.stringify(captionText)};
+    const fig = document.getElementById(chunkId);
     if (!fig) return;
-    const existing = fig.querySelector('img.novel-img');
-    if (existing) {
-      if (existing.src !== ${JSON.stringify(dataUrl)}) existing.src = ${JSON.stringify(dataUrl)};
-      return;
-    }
+    const errBox = fig.querySelector('.novel-img-error');
+    if (errBox && errBox.parentNode) errBox.parentNode.removeChild(errBox);
     const ph = fig.querySelector('.novel-img-placeholder');
-    const img = document.createElement('img');
+    const existing = fig.querySelector('img.novel-img');
+    const img = existing || document.createElement('img');
     img.className = 'novel-img';
-    img.alt = '插图';
+    if (!img.alt) img.alt = '插图';
     img.onload = function () {
       if (window.NovelReaderRuntime) {
         window.NovelReaderRuntime.realignAfterContentChange(function () {
-          var el = document.getElementById(${JSON.stringify(anchorId ?? null)});
+          var el = document.getElementById(anchorId);
           if (el) window.NovelReaderRuntime.scrollElementIntoView(el);
         });
       }
     };
-    img.src = ${JSON.stringify(dataUrl)};
-    if (ph) fig.replaceChild(img, ph);
-    else fig.insertBefore(img, fig.firstChild);
+    img.onerror = function () {
+      if (typeof window.handleNovelImageError === 'function') {
+        window.handleNovelImageError(chunkId, imgSrc);
+      }
+    };
+    if (img.getAttribute('src') !== imgSrc) {
+      img.src = imgSrc;
+    }
+    if (!existing) {
+      if (ph) fig.replaceChild(img, ph);
+      else fig.insertBefore(img, fig.firstChild);
+    } else if (ph && ph.parentNode) {
+      ph.parentNode.removeChild(ph);
+    }
+    if (captionText) {
+      const cap = fig.querySelector('.novel-img-caption');
+      if (cap) cap.textContent = captionText;
+    }
+  })();`
+}
+
+export function buildNovelImageLoadingPatchScript(
+  chunkId: string,
+  label = "插图加载中…",
+): string {
+  return `(() => {
+    const fig = document.getElementById(${JSON.stringify(chunkId)});
+    if (!fig) return;
+    const errBox = fig.querySelector('.novel-img-error');
+    if (errBox && errBox.parentNode) errBox.parentNode.removeChild(errBox);
+    const existing = fig.querySelector('img.novel-img');
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+    let ph = fig.querySelector('.novel-img-placeholder');
+    if (!ph) {
+      ph = document.createElement('div');
+      ph.className = 'novel-img-placeholder';
+      fig.insertBefore(ph, fig.firstChild);
+    }
+    ph.textContent = ${JSON.stringify(label)};
+  })();`
+}
+
+export function buildNovelImageErrorPatchScript(
+  chunkId: string,
+  reason = "插图加载失败，点击重试",
+): string {
+  return `(() => {
+    const chunkId = ${JSON.stringify(chunkId)};
+    const reason = ${JSON.stringify(reason)};
+    if (typeof window.renderNovelImageErrorBox === 'function') {
+      window.renderNovelImageErrorBox(chunkId, reason);
+      return;
+    }
+    const fig = document.getElementById(chunkId);
+    if (!fig) return;
+    const ph = fig.querySelector('.novel-img-placeholder');
+    if (ph) ph.textContent = reason;
   })();`
 }
 

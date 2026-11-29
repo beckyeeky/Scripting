@@ -7,6 +7,7 @@ import android.view.MotionEvent
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -18,8 +19,13 @@ import com.facebook.react.uimanager.SimpleViewManager
 import com.facebook.react.uimanager.ThemedReactContext
 import com.facebook.react.uimanager.annotations.ReactProp
 import com.facebook.react.uimanager.events.RCTEventEmitter
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
 
 internal const val PIX_WEBVIEW_BASE_URL = "https://appassets.pixscripting.local/"
+internal const val PIX_WEBVIEW_LOCAL_IMAGE_HOST = "appassets.pixscripting.local"
+internal const val PIX_WEBVIEW_LOCAL_IMAGE_PATH = "/__pix_local_img__"
 private const val COMMAND_EVALUATE_JS = 1
 private const val MAX_PENDING_EVALS = 200
 
@@ -53,6 +59,10 @@ class PixManagedWebView(private val themedContext: ThemedReactContext) : WebView
   private var lastPropEvalId: Int = 0
   private val pendingEvals = ArrayDeque<Pair<Int, String>>()
   private var destroyed = false
+  private val allowedImageRoots: List<String> = listOfNotNull(
+    runCatching { themedContext.filesDir.canonicalPath + File.separator }.getOrNull(),
+    runCatching { themedContext.cacheDir.canonicalPath + File.separator }.getOrNull(),
+  )
 
   init {
     configureWebView(this)
@@ -75,9 +85,29 @@ class PixManagedWebView(private val themedContext: ThemedReactContext) : WebView
     }, "__PixAndroidWebBridge")
 
     webViewClient = object : WebViewClient() {
+      override fun shouldInterceptRequest(
+        view: WebView?,
+        request: WebResourceRequest?,
+      ): WebResourceResponse? {
+        val uri = request?.url ?: return null
+        if (
+          uri.scheme != "https" ||
+          uri.host != PIX_WEBVIEW_LOCAL_IMAGE_HOST ||
+          uri.path != PIX_WEBVIEW_LOCAL_IMAGE_PATH
+        ) {
+          return null
+        }
+        return serveLocalSandboxImage(uri.getQueryParameter("p"))
+      }
+
       override fun onPageFinished(view: WebView?, url: String?) {
         super.onPageFinished(view, url)
         if (destroyed) return
+        val docPrefix = "${PIX_WEBVIEW_BASE_URL}doc/"
+        if (url != null && url.startsWith(docPrefix)) {
+          val docGen = url.removePrefix(docPrefix).substringBefore('/').substringBefore('?').substringBefore('#')
+          if (docGen != currentGeneration.toString()) return
+        }
         view?.evaluateJavascript(WEBKIT_SHIM_JS, null)
         pageLoadedGeneration = currentGeneration
         flushPendingEvals()
@@ -202,7 +232,55 @@ class PixManagedWebView(private val themedContext: ThemedReactContext) : WebView
     }
 
     val injectedHtml = injectWebkitShimIntoHtml(html)
-    loadDataWithBaseURL(PIX_WEBVIEW_BASE_URL, injectedHtml, "text/html", "UTF-8", null)
+    val docUrl = "${PIX_WEBVIEW_BASE_URL}doc/$generation"
+    loadDataWithBaseURL(docUrl, injectedHtml, "text/html", "UTF-8", null)
+  }
+
+  private fun emptyErrorResponse(statusCode: Int, reason: String): WebResourceResponse =
+    WebResourceResponse(
+      "text/plain",
+      "UTF-8",
+      statusCode,
+      reason,
+      mapOf("Cache-Control" to "no-store"),
+      ByteArrayInputStream(ByteArray(0)),
+    )
+
+  private fun serveLocalSandboxImage(rawPath: String?): WebResourceResponse {
+    if (rawPath.isNullOrBlank()) {
+      return emptyErrorResponse(400, "Bad Request")
+    }
+    val file = runCatching { File(rawPath).canonicalFile }.getOrNull()
+      ?: return emptyErrorResponse(400, "Invalid Path")
+    val canonicalPath = file.path
+    if (allowedImageRoots.none { canonicalPath.startsWith(it) }) {
+      return emptyErrorResponse(403, "Forbidden")
+    }
+    if (!file.exists() || !file.isFile || file.length() <= 0L) {
+      return emptyErrorResponse(404, "Not Found")
+    }
+    val header = ByteArray(16)
+    val bytesRead = runCatching {
+      FileInputStream(file).use { input -> input.read(header) }
+    }.getOrDefault(-1)
+    if (bytesRead <= 0) {
+      return emptyErrorResponse(404, "Unreadable")
+    }
+    val mime = detectImageMimeType(header, bytesRead)
+      ?: return emptyErrorResponse(415, "Unsupported Media Type")
+    val stream = runCatching { FileInputStream(file) }.getOrNull()
+      ?: return emptyErrorResponse(404, "Open Failed")
+    return WebResourceResponse(
+      mime,
+      null,
+      200,
+      "OK",
+      mapOf(
+        "Cache-Control" to "no-store",
+        "Access-Control-Allow-Origin" to "https://$PIX_WEBVIEW_LOCAL_IMAGE_HOST",
+      ),
+      stream,
+    )
   }
 
   fun applyEvalQueue(queue: ReadableArray?) {
@@ -270,6 +348,65 @@ class PixManagedWebView(private val themedContext: ThemedReactContext) : WebView
         }
       }
       return shimTag + html
+    }
+
+    fun detectImageMimeType(header: ByteArray, length: Int): String? {
+      if (length >= 3 &&
+        (header[0].toInt() and 0xFF) == 0xFF &&
+        (header[1].toInt() and 0xFF) == 0xD8 &&
+        (header[2].toInt() and 0xFF) == 0xFF
+      ) {
+        return "image/jpeg"
+      }
+      if (length >= 8 &&
+        (header[0].toInt() and 0xFF) == 0x89 &&
+        header[1] == 0x50.toByte() &&
+        header[2] == 0x4E.toByte() &&
+        header[3] == 0x47.toByte() &&
+        header[4] == 0x0D.toByte() &&
+        header[5] == 0x0A.toByte() &&
+        header[6] == 0x1A.toByte() &&
+        header[7] == 0x0A.toByte()
+      ) {
+        return "image/png"
+      }
+      if (length >= 4 &&
+        header[0] == 'G'.code.toByte() &&
+        header[1] == 'I'.code.toByte() &&
+        header[2] == 'F'.code.toByte() &&
+        header[3] == '8'.code.toByte()
+      ) {
+        return "image/gif"
+      }
+      if (length >= 12 &&
+        header[0] == 'R'.code.toByte() &&
+        header[1] == 'I'.code.toByte() &&
+        header[2] == 'F'.code.toByte() &&
+        header[3] == 'F'.code.toByte() &&
+        header[8] == 'W'.code.toByte() &&
+        header[9] == 'E'.code.toByte() &&
+        header[10] == 'B'.code.toByte() &&
+        header[11] == 'P'.code.toByte()
+      ) {
+        return "image/webp"
+      }
+      if (length >= 12 &&
+        header[4] == 'f'.code.toByte() &&
+        header[5] == 't'.code.toByte() &&
+        header[6] == 'y'.code.toByte() &&
+        header[7] == 'p'.code.toByte()
+      ) {
+        val brand = String(header, 8, 4, Charsets.US_ASCII)
+        if (brand == "avif" || brand == "avis") return "image/avif"
+        if (brand == "heic" || brand == "heix" || brand == "mif1") return "image/heic"
+      }
+      if (length >= 2 &&
+        header[0] == 'B'.code.toByte() &&
+        header[1] == 'M'.code.toByte()
+      ) {
+        return "image/bmp"
+      }
+      return null
     }
   }
 }

@@ -10,7 +10,7 @@ import {
 import { session } from "../../../../../../Pix-Scripting/src/api/session"
 import { exportNovelToEpub } from "../../../../../../Pix-Scripting/src/downloader/epubExporter"
 import { exportNovelToText } from "../../../../../../Pix-Scripting/src/downloader/novelTextExporter"
-import { imageUrlOf, loadImage } from "../../../../../../Pix-Scripting/src/image/imageLoader"
+import { cachedFilePath, imageUrlOf, loadImage } from "../../../../../../Pix-Scripting/src/image/imageLoader"
 import { triggerHaptic } from "../../../../../../Pix-Scripting/src/platform/haptics"
 import {
   getCachedNovelMarker,
@@ -30,9 +30,8 @@ import {
 import {
   completePendingOfflineImage,
   hasOfflineEpisode,
-  mimeFromPath,
+  offlineImagePathMap,
   readOfflineEpisode,
-  readOfflineImageDataUrl,
   saveOfflineEpisode,
 } from "../../../../../../Pix-Scripting/src/store/novelOfflineLibrary"
 import {
@@ -54,11 +53,13 @@ import {
   buildOfflineImageTasks,
   uploadedImageUrl,
 } from "../../../../../../Pix-Scripting/src/ui/novelOfflineCapture"
+import type { TextEmbeddedImage } from "../../../../../../Pix-Scripting/src/types"
 import {
   ScriptingFileManager,
   ScriptingSafari,
   ScriptingStorage,
 } from "../../../scripting/hostGlobals"
+import { recordDiagnosticError } from "../../../scripting/diagnostics"
 import { deliverExportFile, exportDeliveryMessage } from "../../../scripting/exportDirectory"
 import { useAppNav } from "../../navigation/NavContext"
 import type { Route } from "../../navigation/types"
@@ -66,8 +67,15 @@ import { useOverlay } from "../../overlay/OverlayHost"
 import { effectiveBottomInset, useSafeInsets } from "../../theme/insets"
 import { useAppTheme } from "../../theme/ThemeProvider"
 import { NovelAISheet } from "./NovelAISheet"
+import {
+  buildWebViewLocalImageUrl,
+  extractTextEmbeddedImages,
+  resolveAndDownloadNovelImage,
+} from "./novelEmbeddedImages"
 import { resolveNovelExportMetadata } from "./novelExportMetadata"
 import {
+  buildNovelImageErrorPatchScript,
+  buildNovelImageLoadingPatchScript,
   buildNovelImagePatchScript,
   buildNovelJumpScript,
   buildNovelReaderHtml,
@@ -76,6 +84,7 @@ import {
   indexNovelChunkPages,
   parseNovelToChunks,
   resolveReaderThemePalette,
+  type NovelChunkItem,
   type NovelReaderThemeId,
 } from "./novelHtmlBuilder"
 import { NovelOutlineSearchSheet, type JumpAnchorTarget } from "./NovelOutlineSearchSheet"
@@ -253,17 +262,50 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
     return null
   }, [props.novelId, props.initialChunkId, props.initialPage, chunks, contentVersion])
 
-  // Pre-read any offline embedded images
+  // Pre-resolve any offline embedded images via sandbox local URLs (avoid large base64 in HTML)
+  const offlinePathMap = useMemo(() => offlineImagePathMap(props.novelId), [props.novelId])
   const offlineInitialImages = useMemo(() => {
     const map: Record<string, string> = {}
     for (const chunk of chunks) {
       if (chunk.type === "uploadedimage" || chunk.type === "pixivimage") {
-        const dataUrl = readOfflineImageDataUrl(props.novelId, chunk.id)
-        if (dataUrl) map[chunk.id] = dataUrl
+        const localPath = offlinePathMap[chunk.id]
+        if (localPath) map[chunk.id] = buildWebViewLocalImageUrl(localPath)
       }
     }
     return map
-  }, [props.novelId, chunks])
+  }, [chunks, offlinePathMap])
+
+  const embeddedImagesRef = useRef<Record<string, TextEmbeddedImage> | undefined>(
+    props.textEmbeddedImages,
+  )
+  const viewerFetchPromiseRef = useRef<Promise<Record<string, TextEmbeddedImage> | undefined> | null>(
+    null,
+  )
+  const loadedImagesRef = useRef<Record<string, string>>({})
+  const chunkLoadStateRef = useRef<
+    Record<
+      string,
+      {
+        candidateUrls: string[]
+        filePath?: string
+        retryToken: number
+        autoRetried: boolean
+      }
+    >
+  >({})
+  const activeNovelRef = useRef(props.novelId)
+  if (activeNovelRef.current !== props.novelId) {
+    activeNovelRef.current = props.novelId
+    embeddedImagesRef.current = props.textEmbeddedImages
+    viewerFetchPromiseRef.current = null
+    loadedImagesRef.current = {}
+    chunkLoadStateRef.current = {}
+  } else if (props.textEmbeddedImages && Object.keys(props.textEmbeddedImages).length > 0) {
+    embeddedImagesRef.current = {
+      ...(embeddedImagesRef.current ?? {}),
+      ...props.textEmbeddedImages,
+    }
+  }
 
   // Build a full reader document. Used both by the structural memo below and
   // by crash recovery (with an explicit anchor + fresh owner generation).
@@ -288,7 +330,7 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
       seriesPrev: props.seriesPrev ?? null,
       seriesNext: props.seriesNext ?? null,
       episodeNumber: props.episodeNumber ?? null,
-      initialImages: offlineInitialImages,
+      initialImages: { ...offlineInitialImages, ...loadedImagesRef.current },
     })
 
   // Rebuild HTML only when structural layout/content changes (NOT on font size/theme/translation patch)
@@ -348,7 +390,133 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
     void webViewRef.current?.evaluateJavaScript(script)
   }, [htmlReadyGen, activeGeneration, translation.snapshot])
 
-  // Async resolve & inject [uploadedimage:] and [pixivimage:] embedded images
+  const ensureEmbeddedImages = useCallback(async () => {
+    if (embeddedImagesRef.current && Object.keys(embeddedImagesRef.current).length > 0) {
+      return embeddedImagesRef.current
+    }
+    if (!viewerFetchPromiseRef.current) {
+      const targetNovelId = props.novelId
+      viewerFetchPromiseRef.current = (async () => {
+        try {
+          const viewer = await session.call((tk) => novelViewerData(targetNovelId, tk))
+          const merged = extractTextEmbeddedImages(viewer, null)
+          if (merged && activeNovelRef.current === targetNovelId) {
+            embeddedImagesRef.current = {
+              ...(embeddedImagesRef.current ?? {}),
+              ...merged,
+            }
+          }
+          return embeddedImagesRef.current
+        } catch {
+          return undefined
+        }
+      })()
+    }
+    return viewerFetchPromiseRef.current
+  }, [props.novelId])
+
+  const evictCachedImageUrl = useCallback((url: string) => {
+    const cached = cachedFilePath(url)
+    if (!cached) return
+    try {
+      ScriptingFileManager.removeSync(cached)
+    } catch {}
+  }, [])
+
+  const loadImageChunk = useCallback(
+    async (
+      chunk: NovelChunkItem,
+      options?: { forceRefresh?: boolean; isActive?: () => boolean },
+    ) => {
+      if (chunk.type !== "uploadedimage" && chunk.type !== "pixivimage") return
+      const isActive = options?.isActive ?? (() => activeNovelRef.current === props.novelId)
+      const forceRefresh = Boolean(options?.forceRefresh)
+      const prevState = chunkLoadStateRef.current[chunk.id] ?? {
+        candidateUrls: [],
+        retryToken: 0,
+        autoRetried: false,
+      }
+      const nextRetryToken = forceRefresh ? prevState.retryToken + 1 : prevState.retryToken
+
+      if (!forceRefresh && loadedImagesRef.current[chunk.id]) {
+        const script = buildNovelImagePatchScript(
+          chunk.id,
+          loadedImagesRef.current[chunk.id],
+          currentChunkIdRef.current,
+        )
+        void webViewRef.current?.evaluateJavaScript(script)
+        return
+      }
+
+      if (forceRefresh && prevState.candidateUrls.length > 0) {
+        for (const u of prevState.candidateUrls) evictCachedImageUrl(u)
+      }
+
+      const result = await resolveAndDownloadNovelImage({
+        chunk: {
+          type: chunk.type,
+          id: chunk.id,
+          imageId: chunk.imageId,
+          info: chunk.info,
+          illustId: chunk.illustId,
+          page: chunk.page,
+        },
+        embeddedImages: embeddedImagesRef.current,
+        ensureEmbeddedImages,
+        fetchIllustDetail: (illustId) => session.call((tk) => illustrationDetail(illustId, tk)),
+        imageUrlOf,
+        loadImage,
+        evictCachedUrl: evictCachedImageUrl,
+        forceRefresh,
+        priority: -1000,
+      })
+
+      if (!isActive()) return
+
+      if ("filePath" in result) {
+        completePendingOfflineImage(props.novelId, chunk.id, result.filePath)
+        const localUrl = buildWebViewLocalImageUrl(result.filePath, nextRetryToken)
+        chunkLoadStateRef.current[chunk.id] = {
+          candidateUrls: result.candidateUrls,
+          filePath: result.filePath,
+          retryToken: nextRetryToken,
+          autoRetried: prevState.autoRetried,
+        }
+        loadedImagesRef.current[chunk.id] = localUrl
+        const script = buildNovelImagePatchScript(
+          chunk.id,
+          localUrl,
+          currentChunkIdRef.current,
+          {
+            title: result.title,
+            author: result.author,
+            illustId: result.illustId,
+          },
+        )
+        void webViewRef.current?.evaluateJavaScript(script)
+        return
+      }
+
+      chunkLoadStateRef.current[chunk.id] = {
+        candidateUrls: result.candidateUrls,
+        retryToken: nextRetryToken,
+        autoRetried: prevState.autoRetried,
+      }
+      if ("code" in result) {
+        recordDiagnosticError({
+          kind: "http",
+          code: result.code,
+          message: `novel:${props.novelId} chunk:${chunk.id} (${result.candidateUrls[0] ?? "no-url"})`,
+        })
+        void webViewRef.current?.evaluateJavaScript(
+          buildNovelImageErrorPatchScript(chunk.id, result.reason),
+        )
+      }
+    },
+    [ensureEmbeddedImages, evictCachedImageUrl, props.novelId],
+  )
+
+  // Async resolve & inject [uploadedimage:] and [pixivimage:] embedded images concurrently
   useEffect(() => {
     if (htmlReadyGen !== activeGeneration) return
     let cancelled = false
@@ -357,41 +525,21 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
     )
     if (imageChunks.length === 0) return
 
-    ;(async () => {
-      for (const chunk of imageChunks) {
-        if (cancelled) return
-        try {
-          let url: string | null = null
-          if (chunk.type === "uploadedimage") {
-            url = uploadedImageUrl(chunk.info)
-            if (!url && chunk.imageId && props.textEmbeddedImages) {
-              url = uploadedImageUrl(props.textEmbeddedImages[chunk.imageId])
-            }
-          } else if (chunk.type === "pixivimage" && chunk.illustId) {
-            const illust = await session.call((tk) => illustrationDetail(chunk.illustId!, tk))
-            const pageIdx = Math.max(0, (chunk.page ?? 1) - 1)
-            url = imageUrlOf(illust, pageIdx, "large") || imageUrlOf(illust, pageIdx, "medium")
-          }
-          if (!url || cancelled) continue
-          const filePath = await loadImage(url, 50)
-          if (!filePath || cancelled) continue
-          completePendingOfflineImage(props.novelId, chunk.id, filePath)
-          const data = ScriptingFileManager.readAsDataSync(filePath)
-          const b64 = data.toBase64String()
-          if (!b64 || cancelled) continue
-          const dataUrl = `data:${mimeFromPath(filePath)};base64,${b64}`
-          const script = buildNovelImagePatchScript(chunk.id, dataUrl, currentChunkIdRef.current)
-          void webViewRef.current?.evaluateJavaScript(script)
-        } catch {
-          // Keep placeholder gracefully if an embedded image fails
-        }
+    const workerCount = Math.min(3, imageChunks.length)
+    let cursor = 0
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (!cancelled && cursor < imageChunks.length) {
+        const chunk = imageChunks[cursor++]
+        if (!chunk) break
+        await loadImageChunk(chunk, { isActive: () => !cancelled })
       }
-    })()
+    })
+    void Promise.all(workers)
 
     return () => {
       cancelled = true
     }
-  }, [htmlReadyGen, activeGeneration, chunks, offlineInitialImages, props.novelId, props.textEmbeddedImages])
+  }, [htmlReadyGen, activeGeneration, chunks, offlineInitialImages, loadImageChunk])
 
   const handleThemeChange = useCallback((next: NovelReaderThemeId) => {
     setReaderTheme(next)
@@ -439,7 +587,7 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
           ])
           if (viewer?.text) nextText = viewer.text
           if (viewer?.coverUrl) nextCover = viewer.coverUrl
-          if (viewer?.textEmbeddedImages) nextEmbedded = viewer.textEmbeddedImages
+          nextEmbedded = extractTextEmbeddedImages(viewer, detail)
           if (detail) {
             nextTitle = detail.title || nextTitle
             nextCaption = detail.caption || nextCaption
@@ -566,9 +714,49 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
       }
       if (name === "onSeriesNav" && payload?.id) {
         void openSeriesEpisode(Number(payload.id))
+        return
+      }
+      if (name === "retryNovelImage" && payload?.chunkId) {
+        const chunkId = String(payload.chunkId)
+        const targetChunk = chunks.find((c) => c.id === chunkId)
+        if (!targetChunk) return
+        delete loadedImagesRef.current[chunkId]
+        const prev = chunkLoadStateRef.current[chunkId] ?? {
+          candidateUrls: [],
+          retryToken: 0,
+          autoRetried: false,
+        }
+        chunkLoadStateRef.current[chunkId] = { ...prev, autoRetried: true }
+        void webViewRef.current?.evaluateJavaScript(
+          buildNovelImageLoadingPatchScript(chunkId, "正在重新加载插图…"),
+        )
+        void loadImageChunk(targetChunk, { forceRefresh: true })
+        return
+      }
+      if (name === "novelImageError" && payload?.chunkId) {
+        const chunkId = String(payload.chunkId)
+        recordDiagnosticError({
+          kind: "http",
+          code: "NOVEL_IMAGE_DECODE_ERROR",
+          message: `novel:${props.novelId} chunk:${chunkId}`,
+        })
+        const prev = chunkLoadStateRef.current[chunkId] ?? {
+          candidateUrls: [],
+          retryToken: 0,
+          autoRetried: false,
+        }
+        if (prev.autoRetried) return
+        const targetChunk = chunks.find((c) => c.id === chunkId)
+        if (!targetChunk) return
+        delete loadedImagesRef.current[chunkId]
+        chunkLoadStateRef.current[chunkId] = { ...prev, autoRetried: true }
+        void webViewRef.current?.evaluateJavaScript(
+          buildNovelImageLoadingPatchScript(chunkId, "插图异常，正在自动重试…"),
+        )
+        void loadImageChunk(targetChunk, { forceRefresh: true })
       }
     },
-    [chunks, contentVersion, nav, openSeriesEpisode, props.novelId],
+    [chunks, contentVersion, loadImageChunk, nav, openSeriesEpisode, props.novelId],
   )
 
   const toggleNovelMarker = useCallback(async () => {
@@ -606,9 +794,10 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
         return
       }
       setIsOfflineSaved(true)
+      const embeddedSource = embeddedImagesRef.current ?? props.textEmbeddedImages
       const tasks = await buildOfflineImageTasks({
         chunks,
-        embeddedImages: props.textEmbeddedImages,
+        embeddedImages: embeddedSource,
         resolveIllustUrl: async (illustId, pageIdx) => {
           try {
             const illust = await session.call((tk) => illustrationDetail(illustId, tk))
@@ -707,8 +896,9 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
 
       overlay.showToast("正在生成 EPUB…", "info")
       const embeddedMap: Record<string, string> = {}
-      if (props.textEmbeddedImages) {
-        for (const [k, v] of Object.entries(props.textEmbeddedImages)) {
+      const embeddedSource = embeddedImagesRef.current ?? props.textEmbeddedImages
+      if (embeddedSource) {
+        for (const [k, v] of Object.entries(embeddedSource)) {
           const u = uploadedImageUrl(v)
           if (u) embeddedMap[k] = u
         }

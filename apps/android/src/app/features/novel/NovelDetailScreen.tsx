@@ -61,6 +61,7 @@ import { useOverlay } from "../../overlay/OverlayHost"
 import { effectiveBottomInset, useSafeInsets } from "../../theme/insets"
 import { useAppTheme } from "../../theme/ThemeProvider"
 import { NovelAISheet } from "./NovelAISheet"
+import { extractTextEmbeddedImages } from "./novelEmbeddedImages"
 import { isNovelR18, resolveNovelExportMetadata } from "./novelExportMetadata"
 import { parseNovelToChunks } from "./novelHtmlBuilder"
 
@@ -210,9 +211,13 @@ export function NovelDetailScreen({
   }, [novelID])
 
   const novelText = viewer?.text || (detail && "content" in detail ? detail.content || "" : "")
+  const embeddedImages = useMemo(
+    () => extractTextEmbeddedImages(viewer, detail),
+    [viewer, detail],
+  )
   const chunks = useMemo(
-    () => parseNovelToChunks(novelText, viewer?.textEmbeddedImages),
-    [novelText, viewer?.textEmbeddedImages],
+    () => parseNovelToChunks(novelText, embeddedImages),
+    [novelText, embeddedImages],
   )
   const outline = useMemo(() => buildEpisodeOutline(chunks), [chunks])
 
@@ -234,7 +239,7 @@ export function NovelDetailScreen({
         caption: detail?.caption ? cleanHtmlCaption(detail.caption) : undefined,
         text: novelText,
         coverUrl,
-        textEmbeddedImages: viewer?.textEmbeddedImages,
+        textEmbeddedImages: embeddedImages,
         author: exportMeta.author,
         tags: exportMeta.tags,
         isR18: exportMeta.isR18,
@@ -251,7 +256,7 @@ export function NovelDetailScreen({
         episodeNumber: detail?.episode_number ?? null,
       })
     },
-    [coverUrl, detail, nav, novelID, novelText, overlay, progress, textLoading, viewer],
+    [coverUrl, detail, embeddedImages, nav, novelID, novelText, overlay, progress, textLoading, viewer],
   )
 
   const handleToggleBookmark = useCallback(async () => {
@@ -303,7 +308,7 @@ export function NovelDetailScreen({
     try {
       tasks = await buildOfflineImageTasks({
         chunks,
-        embeddedImages: viewer?.textEmbeddedImages,
+        embeddedImages,
         resolveIllustUrl: async (illustId, pageIdx) => {
           try {
             const illust = await session.call((tk) => illustrationDetail(illustId, tk))
@@ -344,7 +349,7 @@ export function NovelDetailScreen({
         "info",
       )
     }
-  }, [chunks, coverUrl, detail, novelID, novelText, overlay, viewer?.textEmbeddedImages, viewer?.title])
+  }, [chunks, coverUrl, detail, embeddedImages, novelID, novelText, overlay, viewer?.title])
 
   const handleExport = useCallback(
     async (kind: "epub" | "txt") => {
@@ -377,8 +382,8 @@ export function NovelDetailScreen({
         }
         overlay.showToast("正在生成 EPUB…", "info")
         const embeddedMap: Record<string, string> = {}
-        if (viewer?.textEmbeddedImages) {
-          for (const [k, v] of Object.entries(viewer.textEmbeddedImages)) {
+        if (embeddedImages) {
+          for (const [k, v] of Object.entries(embeddedImages)) {
             const u = uploadedImageUrl(v)
             if (u) embeddedMap[k] = u
           }
@@ -415,7 +420,7 @@ export function NovelDetailScreen({
         overlay.showToast(`导出失败：${err?.message ?? err}`, "error")
       }
     },
-    [coverUrl, detail, novelID, novelText, overlay, viewer?.textEmbeddedImages],
+    [coverUrl, detail, embeddedImages, novelID, novelText, overlay],
   )
 
   const openMoreMenu = useCallback(async () => {
