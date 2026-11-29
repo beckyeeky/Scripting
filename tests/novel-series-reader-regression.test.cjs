@@ -77,7 +77,7 @@ function immersiveHarness(direction) {
     "./safeFile": offlineSafeFile,
     "./novelAnchor": anchorModule,
   }, { FileManager: offlineFileManager })
-  const globals = { ...reader, ...anchorModule, ...runtimeModule, ...offlineLibrary,
+  const globals = { ...load("Pix-Scripting/src/ui/components/shadow.ts"), ...reader, ...anchorModule, ...runtimeModule, ...offlineLibrary,
     useState: initial => [typeof initial === "function" ? initial() : initial, () => {}],
     useRef: value => ({ current: value }), useMemo: fn => fn(), useCallback: fn => fn,
     useEffect: fn => { effects.push(fn) },
@@ -333,4 +333,26 @@ test("章节解析保留嵌套标题且未闭合的标记作为正文", () => {
   const chunks = reader.parseNovelToChunks("[chapter:[b:第一章]]\n正文\n［chapter：第二章］\n[chapter:尚未闭合")
   assert.deepEqual(Array.from(chunks.filter(item => item.type === "chapter"), item => item.title), ["第一章", "第二章"])
   assert.ok(chunks.some(item => item.type === "text" && item.text.includes("[chapter:尚未闭合")))
+})
+
+
+test("多页译文导出不把第一页视觉标记写成多余分页", () => {
+  const chunks = reader.parseNovelToChunks("第一段\n[newpage]\n第二段")
+  assert.equal(chunks.some(chunk => chunk.id === "page-1"), false)
+  const blocks = Object.fromEntries(chunks.filter(chunk => chunk.type === "text").map((chunk, i) => [chunk.id, { status: "done", translation: `译文${i + 1}` }]))
+  const snapshot = { blocks }
+  const translated = novelExport.buildTranslatedNovelSource(chunks, snapshot)
+  const bilingual = novelExport.buildBilingualNovelSource(chunks, snapshot)
+  assert.match(translated, /^译文1/)
+  assert.match(bilingual, /^第一段/)
+  assert.equal((translated.match(/\[newpage\]/g) || []).length, 1)
+  assert.equal((bilingual.match(/\[newpage\]/g) || []).length, 1)
+})
+
+test("正文以分页符开头时保留空白第一页", () => {
+  const chunks = reader.parseNovelToChunks("[newpage]\n第二页")
+  const pages = reader.groupChunksByPage(chunks)
+  assert.deepEqual(Array.from(pages, page => page.page), [1, 2])
+  assert.equal(pages[0].items.length, 0)
+  assert.ok(pages[1].items.some(item => item.text === "第二页"))
 })

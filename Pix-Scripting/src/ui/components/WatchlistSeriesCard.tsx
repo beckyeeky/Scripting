@@ -14,6 +14,7 @@ import {
   useState,
 } from "scripting"
 import { appGlass, appInteractiveGlass } from "./glass"
+import { shadowCard, shadowFloat, shadowSelected } from "./shadow"
 import { AppNavigationLink, useDualRoute } from "../DualRouteContext"
 import { useNavigationZoom } from "../NavigationZoomContext"
 import { AvatarImage, CachedImage } from "./CachedImage"
@@ -102,7 +103,7 @@ export function WatchlistSeriesCard(props: {
         spacing={4}
         padding={14}
         glassEffect={appGlass({ type: "rect", cornerRadius: 14 })}
-        shadow={{ color: "#0000000F", radius: 18, y: 8 }}
+        shadow={shadowCard}
         frame={{ maxWidth: "infinity" }}
       >
         <Text foregroundStyle="secondaryLabel">{item.mask_text}</Text>
@@ -143,11 +144,7 @@ export function WatchlistSeriesCard(props: {
           onAppear={onAppear}
           alignment="top"
           glassEffect={appGlass({ type: "rect", cornerRadius: 14 })}
-          shadow={
-            isSelected
-              ? { color: "accentColor", radius: 10, y: 0 }
-              : { color: "#0000000F", radius: 18, y: 8 }
-          }
+          shadow={isSelected ? shadowSelected : shadowCard}
           overlay={
             isSelected ? (
               <RoundedRectangle
@@ -224,7 +221,7 @@ export function WatchlistSeriesCard(props: {
           glassEffect={appInteractiveGlass("circle")}
           contentShape="circle"
           offset={{ x: -7, y: -7 }}
-          shadow={{ color: "#00000028", radius: 6, y: 2 }}
+          shadow={shadowFloat}
           zIndex={2}
         >
           <Image

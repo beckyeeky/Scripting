@@ -204,6 +204,7 @@ function createHarness(options = {}) {
   }).outputText
 
   const globals = {
+    ...loadTsModule("Pix-Scripting/src/ui/components/shadow.ts"),
     ...readerExports,
     ...anchorExports,
     ...runtimeExports,
@@ -422,9 +423,9 @@ test("换章后跳页与书签归属新作品，绝不回写原作品", async ()
 
   // 4) 换章后打书签：写到新作品，且沿用新作品原有书签状态
   let markerButton = findNode(tree, (node) =>
-    typeof node.props?.onTapGesture === "function" && hasDescendantImage(node, /^book\.pages/))
+    node.type === "Button" && typeof node.props?.action === "function" && hasDescendantImage(node, /^book\.pages/))
   assert.ok(markerButton, "必须渲染书签按钮")
-  markerButton.props.onTapGesture()
+  markerButton.props.action()
   await harness.runtime.settle()
   assert.deepEqual(
     Array.from(harness.addedMarkers, (call) => `${call[0]}|${call[1]}`),
@@ -445,8 +446,8 @@ test("换章后跳页与书签归属新作品，绝不回写原作品", async ()
 
   // 6) 当前页正是新作品书签页时再次点击：删除该作品的既有书签
   markerButton = findNode(harness.runtime.render(), (node) =>
-    typeof node.props?.onTapGesture === "function" && hasDescendantImage(node, /^book\.pages/))
-  markerButton.props.onTapGesture()
+    node.type === "Button" && typeof node.props?.action === "function" && hasDescendantImage(node, /^book\.pages/))
+  markerButton.props.action()
   await harness.runtime.settle()
   assert.deepEqual(
     Array.from(harness.deletedMarkers, (call) => `${call[0]}`),

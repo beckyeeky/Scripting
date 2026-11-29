@@ -43,8 +43,8 @@ import { useExperimentalAmbientPalette, getLastActiveAmbientImageUrl, recordActi
 import { destinationElement } from "./DestinationElement"
 import {
   DockActionBar,
+  novelBookmarksDockItems,
   useRegisterBottomAccessory,
-  type DockActionItem,
 } from "./bottomAccessory"
 import type { PixivNovelMarker } from "../types"
 import { triggerHaptic } from "../platform/haptics"
@@ -101,34 +101,16 @@ export function NovelLibraryView() {
     return [...paged.items].reverse()
   }, [paged.items, isAscending])
 
-  const novelBookmarkAccessory = useMemo(() => {
-    const items: DockActionItem[] = [
-      {
-        key: "title",
-        label: "小说书签",
-        icon: "book.pages.fill",
-        color: "systemPink",
-        action: () => {
-          try {
-            triggerHaptic("selection")
-          } catch {}
-        },
-      },
-      {
-        key: "sort",
-        label: isAscending ? "正序" : "倒序",
-        icon: isAscending ? "arrow.up" : "arrow.down",
-        color: "systemBlue",
-        action: () => {
-          try {
-            triggerHaptic("selection")
-          } catch {}
+  const novelBookmarkAccessory = useMemo(
+    () => (
+      <DockActionBar
+        items={novelBookmarksDockItems(isAscending, () =>
           setIsAscending((v) => !v)
-        },
-      },
-    ]
-    return <DockActionBar items={items} />
-  }, [isAscending])
+        )}
+      />
+    ),
+    [isAscending]
+  )
 
   useRegisterBottomAccessory(
     "novelBookmarks",

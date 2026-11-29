@@ -25,6 +25,7 @@ import { searchAutocomplete } from "../api/pixiv"
 import { session } from "../api/session"
 import type { PixivAutocompleteTag } from "../types"
 import { appGlass } from "./components/glass"
+import { shadowCard } from "./components/shadow"
 import {
   PAGE_TOOLBAR_BACKGROUND,
   PAGE_TOOLBAR_BACKGROUND_VISIBILITY,
@@ -38,7 +39,7 @@ import {
   NovelCard,
   RefreshableScrollView,
 } from "./components"
-import { DockSegmentedBar, useRegisterBottomAccessory } from "./bottomAccessory"
+import { DockSegmentedBar, historySegmentedItems, useRegisterBottomAccessory } from "./bottomAccessory"
 import {
   checkAndConsumeViewingHistoryDetail,
   checkAndResetHistoryDirty,
@@ -359,16 +360,10 @@ export function HistoryView() {
     })
   }, [kind])
 
-  const historyItems = useMemo<Array<{ tag: HistoryKind; label: string }>>(() => {
-    const items: Array<{ tag: HistoryKind; label: string }> = [
-      { tag: "illustration", label: "插画" },
-      { tag: "manga", label: "漫画" },
-    ]
-    if (!hideNovels) {
-      items.push({ tag: "novel", label: "小说" })
-    }
-    return items
-  }, [hideNovels])
+  const historyItems = useMemo<Array<{ tag: HistoryKind; label: string }>>(
+    () => historySegmentedItems<HistoryKind>(hideNovels),
+    [hideNovels]
+  )
 
   const historyBottomAccessory = useMemo(() => historyItems.length <= 1 ? null : (
     <DockSegmentedBar
@@ -497,7 +492,7 @@ export function HistoryView() {
             spacing={0}
             glassEffect={appGlass({ type: "rect", cornerRadius: 14 })}
             clipShape={{ type: "rect", cornerRadius: 14 }}
-            shadow={{ color: "#00000028", radius: 10, y: 3 }}
+            shadow={shadowCard}
             frame={{ maxWidth: "infinity" }}
           >
             {tagSuggestions.map((item, index) => (

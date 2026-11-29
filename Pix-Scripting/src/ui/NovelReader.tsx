@@ -2111,8 +2111,14 @@ export function NovelReaderView(props: {
       {/* 顶部锚点 */}
       <VStack key="novel-top-anchor" frame={{ height: 0 }} />
 
-      {/* 第一页且第一页是书签时显示书签提示 */}
-      {(settings.pageDisplayMode === "continuous" || currentBlock.page === 1) && markerPage === 1 ? (
+      {pageBlocks.length > 1 && (settings.pageDisplayMode === "continuous" || currentBlock.page === 1) ? (
+        <VStack key="page-1" alignment="leading" frame={{ maxWidth: "infinity" }}>
+          <NovelChunkRenderer item={{ type: "newpage", id: "page-1", page: 1 }} markerPage={markerPage}
+            settings={settings} onJumpToPage={onJumpToPage} />
+        </VStack>
+      ) : null}
+      {/* 单页小说没有分页符时仍显示书签提示 */}
+      {pageBlocks.length === 1 && markerPage === 1 ? (
         <HStack
           key="novel-marker-top-hint"
           spacing={12}

@@ -49,8 +49,9 @@ import {
 } from "../store/settings"
 import {
   DockActionBar,
+  customAIDockItems,
+  shortenAIProviderName,
   useRegisterBottomAccessory,
-  type DockActionItem,
 } from "./bottomAccessory"
 import {
   fetchRemoteModelList,
@@ -744,32 +745,15 @@ export function CustomAISettingsView() {
   }
 
   const isAppleMusic = settings.pageLayout === "appleMusic"
-  const providerName = useMemo(() => {
-    const raw = getCustomAIProviderName(profile)
-    if (raw === "OpenCode Zen") return "OC Zen"
-    if (raw === "OpenCode Go") return "OC Go"
-    if (raw === "Google Gemini") return "Gemini"
-    if (raw === "Anthropic Claude" || raw === "Anthropic") return "Claude"
-    if (raw === "Grok (OAuth)") return "Grok"
-    return raw
-  }, [profile])
+  const providerName = useMemo(
+    () => shortenAIProviderName(getCustomAIProviderName(profile)),
+    [profile]
+  )
 
-  const customAIDockAccessory = useMemo(() => {
-    const items: DockActionItem[] = [
-      {
-        key: "provider",
-        label: providerName,
-        icon: "sparkles",
-        color: "systemPink",
-        action: () => {
-          try {
-            triggerHaptic("selection")
-          } catch {}
-        },
-      },
-    ]
-    return <DockActionBar items={items} />
-  }, [providerName])
+  const customAIDockAccessory = useMemo(
+    () => <DockActionBar items={customAIDockItems(providerName)} />,
+    [providerName]
+  )
 
   useRegisterBottomAccessory(
     "customAISettings",

@@ -19,6 +19,7 @@ test("竖横屏切换时品牌胶囊保持 Hook 顺序并禁用命中测试", ()
     React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) },
     require: id => ({ scripting, "./glass": { appGlass: () => ({}), appThemeColor: () => "blue" },
       "../../store/settings": { onSettingsChanged: () => () => {} },
+      "./shadow": { shadowAura: () => ({}) },
       "./brandFont": { getSessionBrandFont: () => "Helvetica" } })[id],
   })
   const render = () => { hooks.length = 0; const tree = module.exports.DynamicIslandBrandCapsule(); return { tree, hooks: [...hooks] } }

@@ -44,6 +44,7 @@ import { FeatureHighlightsSheet } from "./components/FeatureHighlightsSheet"
 import { IpadSplitViewNoticeSheet } from "./components/IpadSplitViewNoticeSheet"
 import { DEFAULT_GLASS_TINT_COLOR, DEFAULT_GLASS_TINT_STRENGTH } from "./components/glass"
 import {
+  CACHE_LIMIT_VALUES,
   formatCustomRankingSummary,
   getPreferredColorScheme,
   loadSettings,
@@ -67,6 +68,7 @@ import {
 import { loadBlocklist, onBlocklistChanged } from "../store/blocklist"
 import {
   DockActionBar,
+  SETTINGS_DOCK_ITEMS,
   useRegisterBottomAccessory,
   type DockActionItem,
 } from "./bottomAccessory"
@@ -97,8 +99,6 @@ import {
 import { useTimedFlag } from "./Hooks"
 
 declare const Dialog: any
-
-const CACHE_LIMIT_OPTIONS = [300, 500, 1000, 2000] as const
 
 interface SectionExpandedState {
   content: boolean
@@ -149,8 +149,8 @@ const HIGH_RES_OPTIONS = [
 ]
 
 export function SettingsView() {
-  const [settings, setSettings] = useState(loadSettings())
-  const [blocklist, setBlocklist] = useState(loadBlocklist())
+  const [settings, setSettings] = useState(() => loadSettings())
+  const [blocklist, setBlocklist] = useState(() => loadBlocklist())
   const [aiProfile, setAiProfile] = useState<CustomAIProfile>(() => loadCustomAIProfile())
   const [settingsReset, setSettingsReset] = useTimedFlag()
   const [activeSheet, setActiveSheet] = useState<"none" | "highlights" | "splitView">("none")
@@ -246,13 +246,12 @@ export function SettingsView() {
   }
 
   useEffect(() => {
-    refreshCacheSize()
     refreshHistoryTotal()
     refreshSyncOverview()
+    refreshCacheSize()
     const unsubscribeSettings = onSettingsChanged(() => {
       setSettings(loadSettings())
       refreshSyncOverview()
-      // 占用在进入设置、修改额度和清空时刷新；外观等无关变更不递归扫描动图。
     })
     const unsubscribeBlocklist = onBlocklistChanged(() => {
       setBlocklist(loadBlocklist())
@@ -547,31 +546,10 @@ export function SettingsView() {
   const isAppleMusic = settings.pageLayout === "appleMusic"
 
   const settingsDockAccessory = useMemo(() => {
-    const items: DockActionItem[] = [
-      {
-        key: "title",
-        label: "应用设置",
-        icon: "gearshape.fill",
-        color: "systemPink",
-        action: () => {
-          try {
-            triggerHaptic("selection")
-          } catch {}
-        },
-      },
-      {
-        key: "reset",
-        label: "重置设置",
-        icon: "arrow.counterclockwise",
-        color: "systemBlue",
-        action: () => {
-          try {
-            triggerHaptic("selection")
-          } catch {}
-        },
-        contextMenu: resetContextMenu,
-      },
-    ]
+    // 条目与宿主兜底件同源（SETTINGS_DOCK_ITEMS），这里只补长按重置菜单
+    const items: DockActionItem[] = SETTINGS_DOCK_ITEMS.map((item) =>
+      item.key === "reset" ? { ...item, contextMenu: resetContextMenu } : item
+    )
     return <DockActionBar items={items} />
   }, [resetContextMenu])
 
@@ -2329,7 +2307,9 @@ export function SettingsView() {
       <Section>
         <DisclosureGroup
           isExpanded={expanded.cache}
-          onChanged={(v) => setExpandedKey("cache", v)}
+          onChanged={(v) => {
+            setExpandedKey("cache", v)
+          }}
           label={
             <HStack spacing={10} alignment="center">
               <Image systemName="internaldrive.fill" font="body" foregroundStyle="systemGray" frame={{ width: 24, alignment: "center" }} />
@@ -2346,10 +2326,11 @@ export function SettingsView() {
           <Picker title="图片缓存上限" value={settings.cacheLimitMB == null ? "unlimited" : String(settings.cacheLimitMB)} onChanged={(value: string) => {
             const cacheLimitMB = value === "unlimited" ? null : Number(value)
             update({ cacheLimitMB })
-            enforceCacheLimit()
-            refreshCacheSize()
+            // 修剪已改为分片异步执行，收敛后再统计；立即统计会读到清理前的旧值。
+            // 第二个参数让动图半边也跳过 60 秒限频：改额度是明确的「立刻回收」意图。
+            enforceCacheLimit(() => refreshCacheSize(), true)
           }}>
-            {CACHE_LIMIT_OPTIONS.map((limit) => <Text key={limit} tag={String(limit)}>{limit}M</Text>)}
+            {CACHE_LIMIT_VALUES.map((limit) => <Text key={limit} tag={String(limit)}>{limit}M</Text>)}
             <Text tag="unlimited">无限</Text>
           </Picker>
           <HStack spacing={8}>

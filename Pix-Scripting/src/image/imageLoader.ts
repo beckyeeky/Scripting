@@ -13,8 +13,16 @@ import type { PixivImageUrls } from "../types"
 const CACHE_DIR_NAME = "ImageCache"
 const META_FILE = "cache_meta.json"
 
+interface CacheEntry {
+  url: string
+  size: number
+  lastAccess: number
+  // 缓存文件名（key + 扩展名）。旧数据可能没有，缺失时回退按 url 重算。
+  file?: string
+}
+
 interface CacheMeta {
-  [key: string]: { url: string; size: number; lastAccess: number }
+  [key: string]: CacheEntry
 }
 
 let cacheDir: string | null = null
@@ -24,7 +32,30 @@ let cachedMeta: CacheMeta | null = null
 let cachedTotalBytes = 0
 let metaSaveTimer: number | null = null
 const META_IDLE_SAVE_MS = 3000
+// 修剪分片：单片最多条目数与时间预算。把同步删除打散到多帧，
+// 避免滑停后逐文件 removeSync 一次性占满主线程造成可见掉帧。
+const TRIM_SLICE_MAX_ITEMS = 8
+const TRIM_SLICE_BUDGET_MS = 8
+// 动图缓存维护与静态清理解耦后的最小间隔（其内部另有 60 秒 reconcile 节流）。
+const UGOIRA_MAINTENANCE_MIN_INTERVAL_MS = 60_000
 const cacheChangeListeners = new Set<() => void>()
+
+interface TrimCandidate {
+  key: string
+  path: string
+  size: number
+}
+
+interface TrimPlan {
+  candidates: TrimCandidate[]
+  excessBytes: number
+}
+
+// 分片修剪的进行态：保证同一时间只有一轮在跑，并让晚到的分片回调安全退出。
+let trimInProgress = false
+let trimQueue: TrimCandidate[] = []
+let trimDoneCallbacks: (() => void)[] = []
+let ugoiraMaintenanceAt = 0
 
 export function onImageCacheChanged(listener: () => void): () => void {
   cacheChangeListeners.add(listener)
@@ -49,7 +80,9 @@ function joinPath(...parts: string[]): string {
 }
 
 function ensureCacheDir(): string {
-  const dir = cacheDir ?? pixivDataPath(CACHE_DIR_NAME)
+  // 已确认过的目录直接复用：修剪时每条候选都会走这里，能省掉成百次 existsSync。
+  if (cacheDir) return cacheDir
+  const dir = pixivDataPath(CACHE_DIR_NAME)
   if (!FileManager.existsSync(dir)) {
     FileManager.createDirectorySync(dir, true)
   }
@@ -87,12 +120,9 @@ function saveMeta(meta: CacheMeta): void {
   }
   cachedMeta = meta
   try {
-    writeTextSafely(metaPath(), JSON.stringify(meta), (raw) => {
-      const parsed = JSON.parse(raw)
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("缓存元数据格式错误")
-      }
-    })
+    // 缓存元数据可随时重建，跳过「写后读回 + 全量 JSON.parse」校验与旧文件备份：
+    // 两者对可重建数据没有保护价值，却会在滑停瞬间叠加成可见停顿。
+    writeTextSafely(metaPath(), JSON.stringify(meta), undefined, true, true)
   } catch {
     // 图片缓存可重建；元数据提交失败不影响本次图片显示。
   }
@@ -105,10 +135,16 @@ function saveMetaDeferred(meta: CacheMeta): void {
   if (metaSaveTimer != null) return
   metaSaveTimer = setTimeout(() => {
     metaSaveTimer = null
-    if (cachedMeta) {
-      saveMeta(cachedMeta)
-      enforceCacheLimit()
+    if (!cachedMeta) return
+    // 上一轮分片修剪仍在进行：其收尾会统一落盘，本轮无需重复写。
+    if (trimInProgress) return
+    const plan = evaluateTrimPlan()
+    if (plan) {
+      // 越过水位时把落盘推迟到修剪收尾，一轮维护只写一次元数据。
+      scheduleTrim(plan)
+      return
     }
+    saveMeta(cachedMeta)
   }, META_IDLE_SAVE_MS)
 }
 
@@ -231,20 +267,43 @@ export function getLatestCachedArtworkPath(): string | null {
   return null
 }
 
-function touch(meta: CacheMeta, key: string, url: string, size: number): void {
+function touch(meta: CacheMeta, key: string, url: string, size: number, file?: string): void {
   // 本模块管理的新增、替换与复用种子经此入口；普通命中仅改 lastAccess。
   cachedTotalBytes += (size || 0) - (meta[key]?.size || 0)
-  meta[key] = { url, size, lastAccess: Date.now() }
+  meta[key] = { url, size, lastAccess: Date.now(), file }
 }
 
-// 按 LRU 清理超出上限的缓存（静态图片分配总预算的 90%）
-// 引入滞后双水位线机制（105% 触发淘汰 / 90% 修剪目标），消除缓存满仓时每 3 秒全量排序的振荡卡顿
-export function enforceCacheLimit(): void {
-  try {
-    enforceUgoiraCacheLimit(false)
-  } catch {}
+function fileNameOf(path: string): string {
+  const index = path.lastIndexOf("/")
+  return index >= 0 ? path.slice(index + 1) : path
+}
+
+function cacheFileOf(entry: CacheEntry): string {
+  // 新元数据直接记下文件名，省掉每条候选重算一次 MD5；旧数据回退按 url 推导。
+  if (entry.file) return joinPath(ensureCacheDir(), entry.file)
+  return cacheFilePath(entry.url)
+}
+
+// 动图 reconcile 会递归统计每个作品的帧目录，原先是静态清理同步路径上的固定开销。
+// 拆成独立任务并限频，避免与静态修剪叠在同一帧。
+// urgent 留给「用户刚改缓存上限」这种明确要回收空间的场景：跳过 60 秒门禁，
+// 否则改档位恰好落在上一次维护的 60 秒内时，动图那半边会被静默吞掉、迟迟不回收。
+function scheduleUgoiraMaintenance(urgent = false): void {
+  const now = Date.now()
+  if (!urgent && now - ugoiraMaintenanceAt < UGOIRA_MAINTENANCE_MIN_INTERVAL_MS) return
+  ugoiraMaintenanceAt = now
+  setTimeout(() => {
+    try {
+      enforceUgoiraCacheLimit(false)
+    } catch {}
+  }, 0)
+}
+
+// 按 LRU 计划一次修剪（静态图片分配总预算的 90%）。
+// 滞后双水位线：105% 触发淘汰 / 90% 修剪目标，消除满仓时每 3 秒全量排序的振荡。
+function evaluateTrimPlan(): TrimPlan | null {
   const settings = loadSettings()
-  if (settings.cacheLimitMB == null) return
+  if (settings.cacheLimitMB == null) return null
 
   // 基础配额（分配总预算的 90% 给静态图片）
   const baseLimitBytes = Math.round(settings.cacheLimitMB * 1024 * 1024 * 0.9)
@@ -254,29 +313,121 @@ export function enforceCacheLimit(): void {
   const lowWatermarkBytes = Math.round(baseLimitBytes * 0.90)
 
   const meta = loadMeta()
-  let total = cachedTotalBytes
+  // 未达到高水位线，不再展开整份元数据。
+  if (cachedTotalBytes <= highWatermarkBytes) return null
 
-  // 未达到高水位线，不再展开整份元数据；额度与水位保持原样。
-  if (total <= highWatermarkBytes) return
+  const sorted = Object.entries(meta)
+  if (sorted.length === 0) {
+    // 账本与实际条目脱节时自愈，避免每轮维护都在空转判定超标。
+    cachedTotalBytes = 0
+    return null
+  }
+  sorted.sort((a, b) => (a[1].lastAccess || 0) - (b[1].lastAccess || 0))
 
-  // 达到高水位线，执行一次全量 LRU 排序并向下修剪至低水位线
-  const sorted = Object.entries(meta).sort((a, b) => a[1].lastAccess - b[1].lastAccess)
-  for (const [key, v] of sorted) {
-    if (total <= lowWatermarkBytes) break
-    const file = cacheFilePath(v.url)
+  // 按计划删除量决定候选，而不是靠实时总量判断：
+  // 分片期间新下载会持续抬高账本，用实时量作终止条件会删过头。
+  const excessBytes = cachedTotalBytes - lowWatermarkBytes
+  const candidates: TrimCandidate[] = []
+  let planned = 0
+  for (const [key, entry] of sorted) {
+    if (planned >= excessBytes) break
+    candidates.push({ key, path: cacheFileOf(entry), size: entry.size || 0 })
+    planned += entry.size || 0
+  }
+  if (candidates.length === 0) return null
+  return { candidates, excessBytes }
+}
+
+function scheduleTrim(plan: TrimPlan): void {
+  if (trimInProgress) return
+  trimInProgress = true
+  trimQueue = plan.candidates
+  setTimeout(runTrimSlice, 0)
+}
+
+// 修剪收敛（或被中止）后统一发放回调，避免调用方永远等不到通知。
+function flushTrimDoneCallbacks(): void {
+  const callbacks = trimDoneCallbacks
+  trimDoneCallbacks = []
+  for (const callback of callbacks) {
     try {
-      if (FileManager.existsSync(file)) {
-        FileManager.removeSync(file)
+      callback()
+    } catch {}
+  }
+}
+
+// 分片执行修剪：每片限制条目数与时间预算，帧间让出主线程。
+function runTrimSlice(): void {
+  // 期间缓存被清空或已在收尾：晚到的分片直接退出。
+  if (!trimInProgress) return
+  const meta = cachedMeta
+  if (!meta) {
+    trimQueue = []
+    trimInProgress = false
+    flushTrimDoneCallbacks()
+    return
+  }
+
+  const startedAt = Date.now()
+  let removed = 0
+  while (trimQueue.length > 0) {
+    if (removed >= TRIM_SLICE_MAX_ITEMS) break
+    if (removed > 0 && Date.now() - startedAt >= TRIM_SLICE_BUDGET_MS) break
+    const item = trimQueue.shift()!
+    const entry = meta[item.key]
+    // 期间可能已被其它路径删除；按当前条目尺寸记账，不信任计划时的快照。
+    if (!entry) continue
+    try {
+      if (FileManager.existsSync(item.path)) {
+        FileManager.removeSync(item.path)
       }
     } catch {
       // 删除失败仍占用磁盘，不扣减账本；后续维护继续尝试。
       continue
     }
-    delete meta[key]
-    total -= v.size || 0
+    delete meta[item.key]
+    cachedTotalBytes -= entry.size || 0
+    removed += 1
   }
-  cachedTotalBytes = total
+
+  if (trimQueue.length > 0) {
+    setTimeout(runTrimSlice, 0)
+    return
+  }
+
+  trimInProgress = false
+  // 删除了条目就必须落盘，否则重启后账本仍记着已删除的文件。
   saveMeta(meta)
+
+  // 分片期间的新下载可能又把总量顶过水位，收尾再评估一轮；
+  // 每轮至少删除一条（或账本自愈清零），因此必然收敛。
+  const next = evaluateTrimPlan()
+  if (next) {
+    scheduleTrim(next)
+    return
+  }
+
+  // 修剪收敛后再通知调用方，避免它们读到清理中途的账本。
+  flushTrimDoneCallbacks()
+}
+
+// 按 LRU 清理超出上限的缓存。对外语义不变（越线即开始修剪），
+// 但实际删除分片执行，不再在调用帧内同步完成。
+// urgentMaintenance：改额度专用，让动图半边不被限频挡掉。
+export function enforceCacheLimit(onDone?: () => void, urgentMaintenance = false): void {
+  scheduleUgoiraMaintenance(urgentMaintenance)
+  if (trimInProgress) {
+    // 已有修剪在进行：把回调挂到它的收尾，保证调用方读到清理后的账本。
+    if (onDone) trimDoneCallbacks.push(onDone)
+    return
+  }
+  const plan = evaluateTrimPlan()
+  if (!plan) {
+    if (onDone) onDone()
+    return
+  }
+  if (onDone) trimDoneCallbacks.push(onDone)
+  scheduleTrim(plan)
 }
 
 // 图片下载并发控制：同一 URL 在途去重与分块滑动窗口顺序下载。
@@ -557,7 +708,8 @@ function requestImage(
         if (!data || generation !== cacheGeneration) return null
         const path = cacheFilePath(url)
         try {
-          writeDataSafely(path, data)
+          // 图片缓存可重建，且旧图不等于新图：免备份直接提交，每张图少一次备份交换。
+          writeDataSafely(path, data, undefined, true)
         } catch (err: any) {
           console.log("cache write error:", err?.message)
           return null
@@ -571,7 +723,7 @@ function requestImage(
           return null
         }
         const meta = loadMeta()
-        touch(meta, cacheKey(url), url, data.size)
+        touch(meta, cacheKey(url), url, data.size, fileNameOf(path))
         saveMetaDeferred(meta)
         // 当前下载项有效即可交给 Image.filePath 显示
         return isUsableCacheFile(path) ? path : null
@@ -656,6 +808,10 @@ export function clearCache(): void {
     clearTimeout(metaSaveTimer)
     metaSaveTimer = null
   }
+  // 中止进行中的分片修剪，晚到的分片回调会因 trimInProgress 为假而直接退出。
+  trimInProgress = false
+  trimQueue = []
+  trimDoneCallbacks = []
   cachedMeta = null
   cachedTotalBytes = 0
   const dir = ensureCacheDir()
@@ -978,7 +1134,7 @@ export function seedIllustDetailFromCache(
         FileManager.copyFileSync(candPath, targetPath)
         const meta = loadMeta()
         const stat = FileManager.statSync(targetPath)
-        touch(meta, cacheKey(targetUrl), targetUrl, stat.size)
+        touch(meta, cacheKey(targetUrl), targetUrl, stat.size, fileNameOf(targetPath))
         saveMetaDeferred(meta)
         break
       } catch {}

@@ -328,8 +328,15 @@ export function SearchAdvancedSheet(props: {
   onApply: (params: AdvancedSearchParams) => void
   onCancel: () => void
   lockScope?: "illust" | "novel"
+  /**
+   * 重置时回退的默认匹配目标。
+   * 标签作品页传 "exact_match_for_tags"（官方标签页口径），
+   * 搜索页不传，默认走 partial_match_for_tags。
+   */
+  defaultTarget?: string
 }) {
-  const { currentParams, settings, onApply, onCancel, lockScope } = props
+  const { currentParams, settings, onApply, onCancel, lockScope, defaultTarget } =
+    props
 
   const initialDateRange = normalizeSearchDateRange(
     currentParams.startTimestamp,
@@ -476,7 +483,29 @@ export function SearchAdvancedSheet(props: {
     setTagSuggestionsLoading(false)
   }
   const minTimestamp = useMemo(() => SEARCH_DATE_MIN_TIMESTAMP, [])
-  const maxTimestamp = useMemo(() => Date.now(), [])
+  // 上界不能冻结在面板打开瞬间：重置 / 快捷预设 / 用户选「今天」都会产生
+  // 晚于该快照的时间戳，一旦 startDate 反超 endDate，DatePicker 原生断言直接闪退。
+  // 固定为「今天 23:59:59.999」，既符合投稿日不能晚于今天的语义，又留足当日余量。
+  const maxTimestamp = useMemo(() => {
+    const endOfToday = new Date()
+    endOfToday.setHours(23, 59, 59, 999)
+    return endOfToday.getTime()
+  }, [])
+
+  // 全局唯一的时间戳归一化入口：
+  // 0 / NaN / 负数 → 当前时刻；任何值都夹进 [minTimestamp, maxTimestamp]。
+  const nowTimestamp = Date.now()
+  function normalizeTimestamp(value: number): number {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+      return Math.min(nowTimestamp, maxTimestamp)
+    }
+    return Math.min(Math.max(value, minTimestamp), maxTimestamp)
+  }
+  const safeStartTimestamp = normalizeTimestamp(startTimestamp)
+  const safeEndTimestamp = normalizeTimestamp(endTimestamp)
+  // 区间单调：无论外部传入什么顺序，rangeStart 永远不晚于 rangeEnd。
+  const rangeStart = Math.min(safeStartTimestamp, safeEndTimestamp)
+  const rangeEnd = Math.max(safeStartTimestamp, safeEndTimestamp)
 
   function handleTargetChange(val: string) {
     if (val === "exact_match_for_tags" && bookmarkThreshold > 0) {
@@ -513,12 +542,12 @@ export function SearchAdvancedSheet(props: {
     setTagSuggestionsLoading(false)
     const { scope, mediaFilter } = scopeAndMediaFilterFromCategory(category)
     const defaults = getDefaultAdvancedSearchParams(scope, word, mediaFilter)
-    setTarget(defaults.target)
+    setTarget(defaultTarget ?? defaults.target)
     setSort(defaults.sort)
     setBookmarkThreshold(defaults.bookmarkThreshold)
     setUseDateRange(defaults.useDateRange)
-    setStartTimestamp(defaults.startTimestamp)
-    setEndTimestamp(defaults.endTimestamp)
+    setStartTimestamp(normalizeTimestamp(defaults.startTimestamp))
+    setEndTimestamp(normalizeTimestamp(defaults.endTimestamp))
     setDatePresetLabel(defaults.datePresetLabel)
     setIncludeR18(settings.showR18)
     setIncludeR18G(settings.showR18 && settings.showR18G)
@@ -531,14 +560,8 @@ export function SearchAdvancedSheet(props: {
       triggerHaptic("error")
       return
     }
-    const clampedStart = Math.max(
-      minTimestamp,
-      Math.min(startTimestamp, endTimestamp)
-    )
-    const clampedEnd = Math.max(
-      clampedStart,
-      Math.min(endTimestamp, maxTimestamp)
-    )
+    const clampedStart = rangeStart
+    const clampedEnd = rangeEnd
     const startDate = formatDateToPixivDate(clampedStart)
     const endDate = formatDateToPixivDate(clampedEnd)
     const { scope, mediaFilter } = scopeAndMediaFilterFromCategory(category)
@@ -929,12 +952,12 @@ export function SearchAdvancedSheet(props: {
               {useDateRange
                 ? `投稿时间 · ${
                     datePresetLabel ||
-                    (formatDateToPixivDate(startTimestamp) ===
-                    formatDateToPixivDate(endTimestamp)
-                      ? formatDateToPixivDate(startTimestamp)
+                    (formatDateToPixivDate(rangeStart) ===
+                    formatDateToPixivDate(rangeEnd)
+                      ? formatDateToPixivDate(rangeStart)
                       : `${formatDateToPixivDate(
-                          startTimestamp
-                        )} 至 ${formatDateToPixivDate(endTimestamp)}`)
+                          rangeStart
+                        )} 至 ${formatDateToPixivDate(rangeEnd)}`)
                   }`
                 : "投稿时间"}
             </Text>
@@ -961,8 +984,8 @@ export function SearchAdvancedSheet(props: {
                         controlSize="small"
                         action={() => {
                           const range = preset.getTimestamps()
-                          setStartTimestamp(range.start)
-                          setEndTimestamp(range.end)
+                          setStartTimestamp(normalizeTimestamp(range.start))
+                          setEndTimestamp(normalizeTimestamp(range.end))
                           setDatePresetLabel(preset.label)
                         }}
                       >
@@ -977,25 +1000,25 @@ export function SearchAdvancedSheet(props: {
                 title="开始日期"
                 displayedComponents={["date"]}
                 datePickerStyle="compact"
-                value={startTimestamp}
+                value={rangeStart}
                 onChanged={(val) => {
-                  setStartTimestamp(val)
+                  setStartTimestamp(normalizeTimestamp(val))
                   setDatePresetLabel(undefined)
                 }}
                 startDate={minTimestamp}
-                endDate={endTimestamp}
+                endDate={rangeEnd}
               />
 
               <DatePicker
                 title="结束日期"
                 displayedComponents={["date"]}
                 datePickerStyle="compact"
-                value={endTimestamp}
+                value={rangeEnd}
                 onChanged={(val) => {
-                  setEndTimestamp(val)
+                  setEndTimestamp(normalizeTimestamp(val))
                   setDatePresetLabel(undefined)
                 }}
-                startDate={startTimestamp}
+                startDate={rangeStart}
                 endDate={maxTimestamp}
               />
             </>

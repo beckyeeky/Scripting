@@ -216,6 +216,7 @@ function mountImmersive(input) {
     dispose() {},
   }
   const globals = {
+    ...loadTsModule("Pix-Scripting/src/ui/components/shadow.ts"),
     ...readerExports,
     ...anchorExports,
     ...runtimeExports,

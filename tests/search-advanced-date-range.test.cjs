@@ -153,7 +153,7 @@ test("标签搜索默认值同时保留有效日期和全局内容筛选", () =>
   const file = path.join(__dirname, "..", "Pix-Scripting/src/ui/TagFeedPage.tsx")
   const source = fs.readFileSync(file, "utf8")
   const helpers = source.slice(source.indexOf("function formatPixivDate("), source.indexOf("export function TagFeedView("))
-  const js = ts.transpileModule(`${helpers}\nmodule.exports = { defaultTagIllustAdvancedParams, defaultTagNovelAdvancedParams }`, {
+  const js = ts.transpileModule(`${helpers}\nmodule.exports = { defaultTagAdvancedParams }`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText
   for (const settings of [
@@ -161,9 +161,13 @@ test("标签搜索默认值同时保留有效日期和全局内容筛选", () =>
     { showR18: false, showR18G: true, showAI: false },
   ]) {
     const module = { exports: {} }
-    vm.runInNewContext(js, { module, Date, loadSettings: () => settings })
-    for (const makeParams of Object.values(module.exports)) {
-      const params = makeParams("测试标签")
+    const { getDefaultAdvancedSearchParams } = loadSearchAdvancedSheet(settings)
+    vm.runInNewContext(js, { module, Date, getDefaultAdvancedSearchParams })
+    for (const scope of ["illust", "novel"]) {
+      const params = module.exports.defaultTagAdvancedParams("测试标签", scope)
+      assert.equal(params.scope, scope)
+      assert.equal(params.target, "exact_match_for_tags")
+      assert.equal(params.minTextLength, 0)
       assert.equal(params.word, "测试标签")
       assert.equal(params.useDateRange, false)
       assert.ok(Number.isFinite(params.startTimestamp) && params.startTimestamp > 0)

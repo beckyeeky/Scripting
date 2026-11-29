@@ -279,6 +279,7 @@ function mountNovelDetail(options = {}) {
 
   const detail = loadTsModule(NOVEL_DETAIL, {
     scripting,
+    "./components/shadow": loadTsModule("Pix-Scripting/src/ui/components/shadow.ts"),
     "./components/glass": { appGlass: (s) => s, appInteractiveGlass: (s) => s, appThemeColor: () => null },
     "../api/pixiv": {
       ...autoModule([
@@ -572,6 +573,7 @@ function mountNovelLibrary(options = {}) {
     "./DestinationElement": { destinationElement: null },
     "./bottomAccessory": {
       DockActionBar: "DockActionBar",
+      novelBookmarksDockItems: () => [],
       useRegisterBottomAccessory: () => {},
     },
     "../platform/haptics": { triggerHaptic: () => {} },
