@@ -375,6 +375,16 @@ function renderTextLinesHtml(raw: string): string {
     .join("\n")
 }
 
+function safeJsonForScript(value: unknown): string {
+  const json = JSON.stringify(value === undefined ? null : value) ?? "null"
+  return json
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029")
+}
+
+export type NovelInitialImageEntry = string | { src: string; localPath?: string }
+
 export interface BuildNovelReaderHtmlOptions {
   novelId: number
   title: string
@@ -399,8 +409,8 @@ export interface BuildNovelReaderHtmlOptions {
   seriesPrev?: { id: number; title?: string } | null
   seriesNext?: { id: number; title?: string } | null
   episodeNumber?: number | null
-  /** Optional pre-resolved chunkId -> data:image/... URLs (e.g. offline images) */
-  initialImages?: Record<string, string>
+  /** Optional pre-resolved chunkId -> local proxy/data URLs (e.g. offline images) */
+  initialImages?: Record<string, NovelInitialImageEntry>
 }
 
 export function buildNovelReaderHtml(opts: BuildNovelReaderHtmlOptions): string {
@@ -475,11 +485,8 @@ export function buildNovelReaderHtml(opts: BuildNovelReaderHtmlOptions): string 
     }
 
     if (chunk.type === "uploadedimage") {
-      const initialSrc = opts.initialImages?.[chunk.id]
       const chunkIdAttr = escapeNovelHtml(chunk.id)
-      const imgTag = initialSrc
-        ? `<img class="novel-img" src="${escapeNovelHtml(initialSrc)}" alt="插图" onerror="window.handleNovelImageError && window.handleNovelImageError('${chunkIdAttr}', this.src)" />`
-        : `<div class="novel-img-placeholder">插图加载中…</div>`
+      const imgTag = `<div class="novel-img-placeholder">插图加载中…</div>`
       bodyParts.push(
         `<figure id="${chunkIdAttr}" class="image-block" data-chunk-id="${chunkIdAttr}" data-chunk-index="${idx}" data-page="${page}" data-image-kind="uploaded">${imgTag}</figure>`,
       )
@@ -488,11 +495,8 @@ export function buildNovelReaderHtml(opts: BuildNovelReaderHtmlOptions): string 
 
     if (chunk.type === "pixivimage") {
       const illustId = chunk.illustId || 0
-      const initialSrc = opts.initialImages?.[chunk.id]
       const chunkIdAttr = escapeNovelHtml(chunk.id)
-      const imgTag = initialSrc
-        ? `<img class="novel-img" src="${escapeNovelHtml(initialSrc)}" alt="插画 ${illustId}" onerror="window.handleNovelImageError && window.handleNovelImageError('${chunkIdAttr}', this.src)" />`
-        : `<div class="novel-img-placeholder">Pixiv 插画 #${illustId} 加载中…</div>`
+      const imgTag = `<div class="novel-img-placeholder">Pixiv 插画 #${illustId} 加载中…</div>`
       bodyParts.push(
         `<figure id="${chunkIdAttr}" class="image-block pixiv-illust-block" data-chunk-id="${chunkIdAttr}" data-chunk-index="${idx}" data-page="${page}" data-illust-id="${illustId}" onclick="handleOpenIllust(${illustId})">${imgTag}<figcaption class="novel-img-caption">点击查看插画 #${illustId}</figcaption></figure>`,
       )
@@ -526,12 +530,13 @@ export function buildNovelReaderHtml(opts: BuildNovelReaderHtmlOptions): string 
     bodyParts.push(`<footer class="novel-end-mark">— 全文完 —</footer>`)
   }
 
-  const safeOwnerGen = JSON.stringify(opts.ownerGeneration)
-  const safeInitialAnchor = JSON.stringify(opts.initialAnchor ?? null)
-  const safeInitialChunk = JSON.stringify(opts.initialChunkId ?? null)
-  const safeInitialPage = JSON.stringify(opts.initialPage ?? 1)
-  const safeNovelId = JSON.stringify(opts.novelId)
-  const safeIsVertical = JSON.stringify(isVertical)
+  const safeOwnerGen = safeJsonForScript(opts.ownerGeneration)
+  const safeInitialAnchor = safeJsonForScript(opts.initialAnchor ?? null)
+  const safeInitialChunk = safeJsonForScript(opts.initialChunkId ?? null)
+  const safeInitialPage = safeJsonForScript(opts.initialPage ?? 1)
+  const safeNovelId = safeJsonForScript(opts.novelId)
+  const safeIsVertical = safeJsonForScript(isVertical)
+  const safeInitialImages = safeJsonForScript(opts.initialImages ?? null)
 
   const layoutCss = isVertical
     ? `
@@ -588,16 +593,25 @@ export function buildNovelReaderHtml(opts: BuildNovelReaderHtmlOptions): string 
       height: 100%;
     }
     .image-block {
+      writing-mode: horizontal-tb;
+      -webkit-writing-mode: horizontal-tb;
       margin: 0 1.2em;
+      height: 100%;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
+      flex-shrink: 0;
     }
     .novel-img {
       display: block;
-      max-height: calc(100vh - var(--safe-top) - var(--safe-bottom) - 100px);
-      max-width: 82vw;
+      width: auto;
+      height: auto;
+      max-height: max(240px, calc(100vh - var(--safe-top) - var(--safe-bottom) - 100px));
+      max-width: max(200px, 82vw);
+      min-width: 1px;
+      min-height: 1px;
+      flex-shrink: 0;
       object-fit: contain;
       border-radius: 10px;
     }
@@ -657,8 +671,11 @@ export function buildNovelReaderHtml(opts: BuildNovelReaderHtmlOptions): string 
     }
     .novel-img {
       display: block;
+      margin: 0 auto;
+      width: auto;
+      height: auto;
       max-width: 100%;
-      max-height: 75vh;
+      max-height: max(320px, 75vh);
       object-fit: contain;
       border-radius: 10px;
     }
@@ -841,7 +858,9 @@ ${NOVEL_READER_RUNTIME_JS}
       var initialAnchor = ${safeInitialAnchor};
       var targetChunkId = ${safeInitialChunk};
       var targetPage = ${safeInitialPage};
+      var initialImages = ${safeInitialImages};
       window.__novelOwnerId = novelOwnerId;
+      window.__novelImgTokens = window.__novelImgTokens || {};
 
       function postNovelMessage(name, payload) {
         if (window.__novelOwnerId !== novelOwnerId) return false;
@@ -890,11 +909,259 @@ ${NOVEL_READER_RUNTIME_JS}
         var msgNode = errBox.querySelector(".novel-img-error-text");
         if (msgNode) msgNode.textContent = reason || "插图加载失败";
       };
-      window.handleNovelImageError = function (chunkId, src) {
+      window.handleNovelImageError = function (chunkId, src, stage) {
         if (!chunkId) return;
         window.renderNovelImageErrorBox(chunkId, "插图解码失败，点击重试");
-        postNovelMessage("novelImageError", { chunkId: chunkId, src: src || "" });
+        postNovelMessage("novelImageError", {
+          chunkId: chunkId,
+          src: src || "",
+          stage: stage || "img-onerror"
+        });
       };
+
+      function extractLocalPathFromUrl(url) {
+        if (!url || typeof url !== "string") return "";
+        var match = url.match(/(?:^|[?&])p=([^&#]+)/);
+        if (!match || !match[1]) return "";
+        try {
+          return decodeURIComponent(match[1].split("+").join(" "));
+        } catch (e) {
+          return "";
+        }
+      }
+
+      function createLoaderImg() {
+        if (typeof Image === "function") return new Image();
+        if (document.createElement) return document.createElement("img");
+        return null;
+      }
+
+      window.applyNovelImage = function (chunkId, primarySrc, localPath, anchorId, captionText) {
+        if (!chunkId) return;
+        var fig = document.getElementById(chunkId);
+        if (!fig) return;
+        var existingLoaded = fig.querySelector ? fig.querySelector("img.novel-img") : null;
+        if (
+          existingLoaded &&
+          primarySrc &&
+          existingLoaded.getAttribute &&
+          existingLoaded.getAttribute("src") === primarySrc &&
+          existingLoaded.complete &&
+          (existingLoaded.naturalWidth || 0) > 0
+        ) {
+          var strayErr = fig.querySelector(".novel-img-error");
+          if (strayErr && strayErr.parentNode) strayErr.parentNode.removeChild(strayErr);
+          var strayPh = fig.querySelector(".novel-img-placeholder");
+          if (strayPh && strayPh.parentNode) strayPh.parentNode.removeChild(strayPh);
+          if (captionText) {
+            var capNode = fig.querySelector(".novel-img-caption");
+            if (capNode) capNode.textContent = captionText;
+          }
+          return;
+        }
+
+        var myToken = (window.__novelImgTokens[chunkId] = (window.__novelImgTokens[chunkId] || 0) + 1);
+        function isStale() {
+          return !window.__novelImgTokens || window.__novelImgTokens[chunkId] !== myToken;
+        }
+
+        function failAll(reason, stage) {
+          if (isStale()) return;
+          window.renderNovelImageErrorBox(chunkId, reason);
+          postNovelMessage("novelImageError", {
+            chunkId: chunkId,
+            src: primarySrc || "",
+            stage: stage || "unknown"
+          });
+        }
+
+        function mountLoadedImage(loadedImg) {
+          if (isStale()) return;
+          var currentFig = document.getElementById(chunkId);
+          if (!currentFig) return;
+          loadedImg.className = "novel-img";
+          if (!loadedImg.alt) {
+            var illustAttr = currentFig.getAttribute && currentFig.getAttribute("data-illust-id");
+            loadedImg.alt = illustAttr ? ("插画 " + illustAttr) : "插图";
+          }
+          loadedImg.onload = null;
+          loadedImg.onerror = function () {
+            if (typeof window.handleNovelImageError === "function") {
+              window.handleNovelImageError(chunkId, loadedImg.src || primarySrc || "", "mounted-onerror");
+            }
+          };
+          var errBox = currentFig.querySelector ? currentFig.querySelector(".novel-img-error") : null;
+          if (errBox && errBox.parentNode) errBox.parentNode.removeChild(errBox);
+          var ph = currentFig.querySelector ? currentFig.querySelector(".novel-img-placeholder") : null;
+          var existing = currentFig.querySelector ? currentFig.querySelector("img.novel-img") : null;
+          if (existing && existing.parentNode === currentFig) {
+            currentFig.replaceChild(loadedImg, existing);
+            if (ph && ph.parentNode) ph.parentNode.removeChild(ph);
+          } else if (ph && ph.parentNode === currentFig && currentFig.replaceChild) {
+            currentFig.replaceChild(loadedImg, ph);
+          } else if (currentFig.insertBefore) {
+            currentFig.insertBefore(loadedImg, currentFig.firstChild || null);
+            if (ph && ph.parentNode) ph.parentNode.removeChild(ph);
+          }
+          if (captionText && currentFig.querySelector) {
+            var cap = currentFig.querySelector(".novel-img-caption");
+            if (cap) cap.textContent = captionText;
+          }
+          if (window.NovelReaderRuntime && window.NovelReaderRuntime.realignAfterContentChange) {
+            window.NovelReaderRuntime.realignAfterContentChange(function () {
+              var el = document.getElementById(anchorId);
+              if (el) window.NovelReaderRuntime.scrollElementIntoView(el);
+            });
+          }
+          var scheduleLayoutCheck = typeof requestAnimationFrame === "function"
+            ? requestAnimationFrame
+            : function (fn) { return setTimeout(fn, 16); };
+          scheduleLayoutCheck(function () {
+            if (isStale()) return;
+            if (typeof loadedImg.getBoundingClientRect !== "function") return;
+            var rect = loadedImg.getBoundingClientRect();
+            var rw = rect && typeof rect.width === "number" ? rect.width : 0;
+            var rh = rect && typeof rect.height === "number" ? rect.height : 0;
+            if (rw < 2 || rh < 2) {
+              var natW = loadedImg.naturalWidth || 0;
+              var natH = loadedImg.naturalHeight || 0;
+              var vpW = window.innerWidth || 360;
+              var vpH = window.innerHeight || 640;
+              postNovelMessage("novelImageDiag", {
+                chunkId: chunkId,
+                stage: "zero-layout-rect",
+                naturalWidth: natW,
+                naturalHeight: natH,
+                rectWidth: Math.round(rw),
+                rectHeight: Math.round(rh),
+                innerWidth: vpW,
+                innerHeight: vpH
+              });
+              if (loadedImg.style) {
+                var maxFallbackW = Math.max(200, Math.floor(vpW - 40));
+                var targetW = natW > 0 ? Math.min(natW, maxFallbackW) : maxFallbackW;
+                loadedImg.style.maxHeight = "none";
+                loadedImg.style.width = targetW + "px";
+                loadedImg.style.height = "auto";
+              }
+            }
+          });
+        }
+
+        function loadDataUrl(dataUrl, stagePrefix) {
+          if (isStale()) return;
+          var img2 = createLoaderImg();
+          if (!img2) {
+            failAll("无法初始化图片加载器", stagePrefix + ":no-img-ctor");
+            return;
+          }
+          var settled2 = false;
+          var timer2 = setTimeout(function () {
+            if (settled2 || isStale()) return;
+            settled2 = true;
+            img2.onload = null;
+            img2.onerror = null;
+            failAll("插图加载超时，点击重试", stagePrefix + ":dataurl-timeout");
+          }, 6000);
+          img2.onload = function () {
+            if (settled2 || isStale()) return;
+            settled2 = true;
+            clearTimeout(timer2);
+            if ((img2.naturalWidth || 0) > 0 && (img2.naturalHeight || 0) > 0) {
+              mountLoadedImage(img2);
+            } else {
+              failAll("插图解码失败，点击重试", stagePrefix + ":dataurl-zero-size");
+            }
+          };
+          img2.onerror = function () {
+            if (settled2 || isStale()) return;
+            settled2 = true;
+            clearTimeout(timer2);
+            failAll("插图解码失败，点击重试", stagePrefix + ":dataurl-onerror");
+          };
+          img2.src = dataUrl;
+        }
+
+        function tryDataUrlFallback(primaryReason) {
+          if (isStale()) return;
+          var resolvedPath = localPath || extractLocalPathFromUrl(primarySrc);
+          var bridge = window.__PixAndroidWebBridge;
+          if (!resolvedPath || !bridge || typeof bridge.readLocalImageDataUrl !== "function") {
+            failAll("插图加载失败，点击重试", primaryReason + ":no-bridge");
+            return;
+          }
+          var dataUrl = "";
+          try {
+            dataUrl = bridge.readLocalImageDataUrl(resolvedPath) || "";
+          } catch (e) {
+            dataUrl = "";
+          }
+          if (!dataUrl || dataUrl.indexOf("data:image/") !== 0) {
+            failAll("插图读取失败，点击重试", primaryReason + ":empty-dataurl");
+            return;
+          }
+          postNovelMessage("novelImageDiag", {
+            chunkId: chunkId,
+            stage: "fallback-dataurl",
+            reason: primaryReason
+          });
+          loadDataUrl(dataUrl, primaryReason);
+        }
+
+        if (primarySrc && primarySrc.indexOf("data:") === 0) {
+          loadDataUrl(primarySrc, "direct");
+          return;
+        }
+
+        if (!primarySrc) {
+          tryDataUrlFallback("empty-primary");
+          return;
+        }
+
+        var img1 = createLoaderImg();
+        if (!img1) {
+          tryDataUrlFallback("no-img-ctor");
+          return;
+        }
+        var settled1 = false;
+        var timer1 = setTimeout(function () {
+          if (settled1 || isStale()) return;
+          settled1 = true;
+          img1.onload = null;
+          img1.onerror = null;
+          tryDataUrlFallback("primary-timeout");
+        }, 2500);
+        img1.onload = function () {
+          if (settled1 || isStale()) return;
+          settled1 = true;
+          clearTimeout(timer1);
+          if ((img1.naturalWidth || 0) > 0 && (img1.naturalHeight || 0) > 0) {
+            mountLoadedImage(img1);
+          } else {
+            tryDataUrlFallback("primary-zero-size");
+          }
+        };
+        img1.onerror = function () {
+          if (settled1 || isStale()) return;
+          settled1 = true;
+          clearTimeout(timer1);
+          tryDataUrlFallback("primary-error");
+        };
+        img1.src = primarySrc;
+      };
+
+      if (initialImages && typeof initialImages === "object") {
+        var initKeys = Object.keys(initialImages);
+        for (var initIdx = 0; initIdx < initKeys.length; initIdx++) {
+          var initChunkId = initKeys[initIdx];
+          var initEntry = initialImages[initChunkId];
+          if (typeof initEntry === "string") {
+            if (initEntry) window.applyNovelImage(initChunkId, initEntry, "", targetChunkId, "");
+          } else if (initEntry && initEntry.src) {
+            window.applyNovelImage(initChunkId, initEntry.src, initEntry.localPath || "", targetChunkId, "");
+          }
+        }
+      }
       window.handleJumpToPage = function (page) {
         var el = document.getElementById("page-" + page);
         if (el && window.NovelReaderRuntime) {
@@ -1168,7 +1435,7 @@ export function buildNovelImagePatchScript(
   chunkId: string,
   imageSrc: string,
   anchorId?: string | null,
-  meta?: { title?: string; author?: string; illustId?: number },
+  meta?: { title?: string; author?: string; illustId?: number; localPath?: string },
 ): string {
   const captionText =
     meta?.title && meta?.author
@@ -1177,8 +1444,13 @@ export function buildNovelImagePatchScript(
   return `(() => {
     const chunkId = ${JSON.stringify(chunkId)};
     const imgSrc = ${JSON.stringify(imageSrc)};
+    const localPath = ${JSON.stringify(meta?.localPath ?? "")};
     const anchorId = ${JSON.stringify(anchorId ?? null)};
     const captionText = ${JSON.stringify(captionText)};
+    if (typeof window.applyNovelImage === 'function') {
+      window.applyNovelImage(chunkId, imgSrc, localPath, anchorId, captionText);
+      return;
+    }
     const fig = document.getElementById(chunkId);
     if (!fig) return;
     const errBox = fig.querySelector('.novel-img-error');
@@ -1198,7 +1470,7 @@ export function buildNovelImagePatchScript(
     };
     img.onerror = function () {
       if (typeof window.handleNovelImageError === 'function') {
-        window.handleNovelImageError(chunkId, imgSrc);
+        window.handleNovelImageError(chunkId, imgSrc, 'patch-fallback-onerror');
       }
     };
     if (img.getAttribute('src') !== imgSrc) {
@@ -1222,7 +1494,11 @@ export function buildNovelImageLoadingPatchScript(
   label = "插图加载中…",
 ): string {
   return `(() => {
-    const fig = document.getElementById(${JSON.stringify(chunkId)});
+    const chunkId = ${JSON.stringify(chunkId)};
+    if (window.__novelImgTokens) {
+      window.__novelImgTokens[chunkId] = (window.__novelImgTokens[chunkId] || 0) + 1;
+    }
+    const fig = document.getElementById(chunkId);
     if (!fig) return;
     const errBox = fig.querySelector('.novel-img-error');
     if (errBox && errBox.parentNode) errBox.parentNode.removeChild(errBox);

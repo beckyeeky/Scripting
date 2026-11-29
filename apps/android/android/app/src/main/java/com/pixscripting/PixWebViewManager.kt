@@ -3,6 +3,7 @@ package com.pixscripting
 import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Build
+import android.util.Base64
 import android.view.MotionEvent
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -23,11 +24,12 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 
-internal const val PIX_WEBVIEW_BASE_URL = "https://appassets.pixscripting.local/"
-internal const val PIX_WEBVIEW_LOCAL_IMAGE_HOST = "appassets.pixscripting.local"
+internal const val PIX_WEBVIEW_BASE_URL = "https://appassets.androidplatform.net/"
+internal const val PIX_WEBVIEW_LOCAL_IMAGE_HOST = "appassets.androidplatform.net"
 internal const val PIX_WEBVIEW_LOCAL_IMAGE_PATH = "/__pix_local_img__"
 private const val COMMAND_EVALUATE_JS = 1
 private const val MAX_PENDING_EVALS = 200
+private const val MAX_INLINE_IMAGE_FALLBACK_BYTES = 16L * 1024L * 1024L
 
 internal const val WEBKIT_SHIM_JS = """
 (function() {
@@ -62,7 +64,9 @@ class PixManagedWebView(private val themedContext: ThemedReactContext) : WebView
   private val allowedImageRoots: List<String> = listOfNotNull(
     runCatching { themedContext.filesDir.canonicalPath + File.separator }.getOrNull(),
     runCatching { themedContext.cacheDir.canonicalPath + File.separator }.getOrNull(),
-  )
+    runCatching { themedContext.applicationContext?.filesDir?.canonicalPath?.let { it + File.separator } }.getOrNull(),
+    runCatching { themedContext.applicationContext?.cacheDir?.canonicalPath?.let { it + File.separator } }.getOrNull(),
+  ).distinct()
 
   init {
     configureWebView(this)
@@ -82,6 +86,9 @@ class PixManagedWebView(private val themedContext: ThemedReactContext) : WebView
           }
         }
       }
+
+      @JavascriptInterface
+      fun readLocalImageDataUrl(rawPath: String?): String = readLocalSandboxImageDataUrl(rawPath)
     }, "__PixAndroidWebBridge")
 
     webViewClient = object : WebViewClient() {
@@ -233,7 +240,12 @@ class PixManagedWebView(private val themedContext: ThemedReactContext) : WebView
 
     val injectedHtml = injectWebkitShimIntoHtml(html)
     val docUrl = "${PIX_WEBVIEW_BASE_URL}doc/$generation"
-    loadDataWithBaseURL(docUrl, injectedHtml, "text/html", "UTF-8", null)
+    loadDataWithBaseURL(docUrl, injectedHtml, "text/html", "UTF-8", docUrl)
+  }
+
+  private sealed class LocalImageLookup {
+    data class Ready(val file: File, val mime: String) : LocalImageLookup()
+    data class Failed(val statusCode: Int, val reason: String) : LocalImageLookup()
   }
 
   private fun emptyErrorResponse(statusCode: Int, reason: String): WebResourceResponse =
@@ -246,41 +258,66 @@ class PixManagedWebView(private val themedContext: ThemedReactContext) : WebView
       ByteArrayInputStream(ByteArray(0)),
     )
 
-  private fun serveLocalSandboxImage(rawPath: String?): WebResourceResponse {
-    if (rawPath.isNullOrBlank()) {
-      return emptyErrorResponse(400, "Bad Request")
+  private fun resolveVerifiedLocalImage(rawPath: String?): LocalImageLookup {
+    val trimmed = rawPath?.trim()?.let {
+      if (it.startsWith("file://")) it.removePrefix("file://") else it
     }
-    val file = runCatching { File(rawPath).canonicalFile }.getOrNull()
-      ?: return emptyErrorResponse(400, "Invalid Path")
+    if (trimmed.isNullOrBlank()) {
+      return LocalImageLookup.Failed(400, "Bad Request")
+    }
+    val file = runCatching { File(trimmed).canonicalFile }.getOrNull()
+      ?: return LocalImageLookup.Failed(400, "Invalid Path")
     val canonicalPath = file.path
     if (allowedImageRoots.none { canonicalPath.startsWith(it) }) {
-      return emptyErrorResponse(403, "Forbidden")
+      return LocalImageLookup.Failed(403, "Forbidden")
     }
     if (!file.exists() || !file.isFile || file.length() <= 0L) {
-      return emptyErrorResponse(404, "Not Found")
+      return LocalImageLookup.Failed(404, "Not Found")
     }
     val header = ByteArray(16)
     val bytesRead = runCatching {
       FileInputStream(file).use { input -> input.read(header) }
     }.getOrDefault(-1)
     if (bytesRead <= 0) {
-      return emptyErrorResponse(404, "Unreadable")
+      return LocalImageLookup.Failed(404, "Unreadable")
     }
     val mime = detectImageMimeType(header, bytesRead)
-      ?: return emptyErrorResponse(415, "Unsupported Media Type")
-    val stream = runCatching { FileInputStream(file) }.getOrNull()
+      ?: return LocalImageLookup.Failed(415, "Unsupported Media Type")
+    return LocalImageLookup.Ready(file, mime)
+  }
+
+  private fun serveLocalSandboxImage(rawPath: String?): WebResourceResponse {
+    val lookup = resolveVerifiedLocalImage(rawPath)
+    if (lookup is LocalImageLookup.Failed) {
+      return emptyErrorResponse(lookup.statusCode, lookup.reason)
+    }
+    val ready = lookup as LocalImageLookup.Ready
+    val stream = runCatching { FileInputStream(ready.file) }.getOrNull()
       ?: return emptyErrorResponse(404, "Open Failed")
     return WebResourceResponse(
-      mime,
+      ready.mime,
       null,
       200,
       "OK",
       mapOf(
+        "Content-Type" to ready.mime,
+        "Content-Length" to ready.file.length().toString(),
         "Cache-Control" to "no-store",
-        "Access-Control-Allow-Origin" to "https://$PIX_WEBVIEW_LOCAL_IMAGE_HOST",
+        "Access-Control-Allow-Origin" to "*",
+        "Cross-Origin-Resource-Policy" to "cross-origin",
+        "X-Content-Type-Options" to "nosniff",
       ),
       stream,
     )
+  }
+
+  private fun readLocalSandboxImageDataUrl(rawPath: String?): String {
+    val lookup = resolveVerifiedLocalImage(rawPath)
+    if (lookup !is LocalImageLookup.Ready) return ""
+    if (lookup.file.length() > MAX_INLINE_IMAGE_FALLBACK_BYTES) return ""
+    val bytes = runCatching { lookup.file.readBytes() }.getOrNull() ?: return ""
+    if (bytes.isEmpty()) return ""
+    return "data:${lookup.mime};base64,${Base64.encodeToString(bytes, Base64.NO_WRAP)}"
   }
 
   fun applyEvalQueue(queue: ReadableArray?) {
@@ -311,6 +348,8 @@ class PixManagedWebView(private val themedContext: ThemedReactContext) : WebView
         javaScriptEnabled = true
         domStorageEnabled = true
         databaseEnabled = true
+        loadsImagesAutomatically = true
+        blockNetworkImage = false
         allowFileAccess = true
         allowContentAccess = true
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE

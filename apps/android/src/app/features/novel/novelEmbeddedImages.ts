@@ -1,6 +1,6 @@
 import type { PixivIllustration, TextEmbeddedImage } from "../../../../../../Pix-Scripting/src/types"
 
-export const PIX_WEBVIEW_LOCAL_IMAGE_URL = "https://appassets.pixscripting.local/__pix_local_img__"
+export const PIX_WEBVIEW_LOCAL_IMAGE_URL = "https://appassets.androidplatform.net/__pix_local_img__"
 
 export function buildWebViewLocalImageUrl(filePath: string, retryToken = 0): string {
   if (!filePath) return ""

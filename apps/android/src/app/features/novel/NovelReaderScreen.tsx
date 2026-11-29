@@ -265,11 +265,13 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
   // Pre-resolve any offline embedded images via sandbox local URLs (avoid large base64 in HTML)
   const offlinePathMap = useMemo(() => offlineImagePathMap(props.novelId), [props.novelId])
   const offlineInitialImages = useMemo(() => {
-    const map: Record<string, string> = {}
+    const map: Record<string, { src: string; localPath?: string }> = {}
     for (const chunk of chunks) {
       if (chunk.type === "uploadedimage" || chunk.type === "pixivimage") {
         const localPath = offlinePathMap[chunk.id]
-        if (localPath) map[chunk.id] = buildWebViewLocalImageUrl(localPath)
+        if (localPath) {
+          map[chunk.id] = { src: buildWebViewLocalImageUrl(localPath), localPath }
+        }
       }
     }
     return map
@@ -281,7 +283,7 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
   const viewerFetchPromiseRef = useRef<Promise<Record<string, TextEmbeddedImage> | undefined> | null>(
     null,
   )
-  const loadedImagesRef = useRef<Record<string, string>>({})
+  const loadedImagesRef = useRef<Record<string, { src: string; localPath?: string }>>({})
   const chunkLoadStateRef = useRef<
     Record<
       string,
@@ -439,10 +441,12 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
       const nextRetryToken = forceRefresh ? prevState.retryToken + 1 : prevState.retryToken
 
       if (!forceRefresh && loadedImagesRef.current[chunk.id]) {
+        const cached = loadedImagesRef.current[chunk.id]
         const script = buildNovelImagePatchScript(
           chunk.id,
-          loadedImagesRef.current[chunk.id],
+          cached.src,
           currentChunkIdRef.current,
+          { localPath: cached.localPath },
         )
         void webViewRef.current?.evaluateJavaScript(script)
         return
@@ -482,7 +486,7 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
           retryToken: nextRetryToken,
           autoRetried: prevState.autoRetried,
         }
-        loadedImagesRef.current[chunk.id] = localUrl
+        loadedImagesRef.current[chunk.id] = { src: localUrl, localPath: result.filePath }
         const script = buildNovelImagePatchScript(
           chunk.id,
           localUrl,
@@ -491,6 +495,7 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
             title: result.title,
             author: result.author,
             illustId: result.illustId,
+            localPath: result.filePath,
           },
         )
         void webViewRef.current?.evaluateJavaScript(script)
@@ -733,12 +738,30 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
         void loadImageChunk(targetChunk, { forceRefresh: true })
         return
       }
+      if (name === "novelImageDiag" && payload?.chunkId) {
+        const chunkId = String(payload.chunkId)
+        const stage = String(payload.stage || "diag")
+        const detail = [
+          payload.reason ? `reason=${payload.reason}` : "",
+          payload.naturalWidth != null ? `nat=${payload.naturalWidth}x${payload.naturalHeight}` : "",
+          payload.rectWidth != null ? `rect=${payload.rectWidth}x${payload.rectHeight}` : "",
+          payload.innerWidth != null ? `vp=${payload.innerWidth}x${payload.innerHeight}` : "",
+        ]
+          .filter(Boolean)
+          .join(" ")
+        recordDiagnosticError({
+          kind: "http",
+          code: "NOVEL_IMAGE_DIAG",
+          message: `novel:${props.novelId} chunk:${chunkId} stage:${stage}${detail ? ` ${detail}` : ""}`,
+        })
+        return
+      }
       if (name === "novelImageError" && payload?.chunkId) {
         const chunkId = String(payload.chunkId)
         recordDiagnosticError({
           kind: "http",
           code: "NOVEL_IMAGE_DECODE_ERROR",
-          message: `novel:${props.novelId} chunk:${chunkId}`,
+          message: `novel:${props.novelId} chunk:${chunkId} stage:${String(payload?.stage || "unknown")}`,
         })
         const prev = chunkLoadStateRef.current[chunkId] ?? {
           candidateUrls: [],
