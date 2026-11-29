@@ -1,5 +1,14 @@
 # 项目交接
 
+## 当前发布：Android 预览版 v1.8.14.4-alpha.7（2026-11-29，已发布）
+
+- 标签 `android-v1.8.14.4-alpha.7` 指向 `fad6cff`。签名发布工作流 `46214779305` 与分支构建 `46214777096` 均通过。
+- 小说系列页新增整系列翻译、暂停续跑、仅重试失败话与译文 EPUB 导出。真机与实际模型请求待验收。
+- Release 附件为 `Pix-Scripting-Android.apk`、`SHA256SUMS` 和 `mapping.txt`。已回下载，确认 APK 与签名工作流产物逐字节一致，另校验 SHA-256、APK ZIP 完整性、对齐、预览签名证书与包内元数据。
+- APK 为 23,164,804 字节，SHA-256 为 `e35500a6d2130a5cb35eb5b624bd608a4357c91e62fbd602fdedf4277607c68c`。包名 `com.pixscripting.preview`，构建号 7，包含 arm64-v8a 和 armeabi-v7a。
+- 已确认为 GitHub 预发布，正式最新版为 iOS `v1.8.22.1-pixivreader`。
+- [安装与发布说明](https://github.com/beckyeeky/Scripting/releases/tag/android-v1.8.14.4-alpha.7)
+
 ## Android 整系列翻译（2026-11-29）
 
 - 小说系列详情新增「翻译整个系列」。确认前读取所有目录页并去重，确认后按话序复用单篇翻译会话。进度按账号和系列保存，支持暂停、重启后继续、重试失败话和导出本次语言的译文 EPUB。
@@ -7,7 +16,7 @@
 - 真机回归入口为 [Pixiv 小说 29298362](https://www.pixiv.net/novel/show.php?id=29298362) → 系列 16600082。公开接口确认该作品是第一话，核对时系列共 9 话。自动化使用两页合成目录及正文覆盖超过 6 万字、重复章节、暂停重启、失败补译、切换账号和缓存导出。当前无连接设备，真机与实际模型请求待验收。
 - 验证通过。根测试 237 项，Android 测试 134 项，Android TypeScript 类型检查与 Metro 生产模式打包通过。
 
-## 当前发布：Android 预览版 v1.8.14.4-alpha.6（2026-11-27，已发布）
+## 上一版：Android 预览版 v1.8.14.4-alpha.6（2026-11-27，已发布）
 
 - Tag `android-v1.8.14.4-alpha.6` → `f54ac79`；CD run `46018541062` success，`isPrerelease=true`、`isDraft=false`、`--latest=false`，iOS `v1.8.14.4-pixivreader` 仍是 Latest。
 - 内容：P2 四项（隐私遮罩、脱敏诊断导出、SAF 自定义导出目录、R8/ABI 瘦身），详见 `docs/releases/android-1.8.14.4-alpha.6.md`。
