@@ -1610,8 +1610,8 @@ ${THEME_CSS_VARS}
   .nav-series-title-vertical {
     writing-mode: vertical-rl;
     -webkit-writing-mode: vertical-rl;
-    text-orientation: upright;
-    -webkit-text-orientation: upright;
+    text-orientation: mixed;
+    -webkit-text-orientation: mixed;
     font-size: 1.08em;
     font-weight: 600;
     line-height: 1.35;
@@ -2458,6 +2458,9 @@ export function NovelImmersiveReaderView(props: NovelImmersiveReaderViewProps) {
       readerAliveRef.current = false
       htmlGenerationRef.current += 1
       readyGenerationRef.current = 0
+      try {
+        void Promise.resolve(controllerRef.current?.stopLoading?.()).catch(() => {})
+      } catch {}
       try {
         controllerRef.current?.dispose()
       } catch {}

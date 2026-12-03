@@ -106,6 +106,10 @@ function findDecorationClose(
   return null
 }
 
+export function findNovelChapterTitleEnd(text: string, start: number): number {
+  return findDecorationClose(text, start, 1)?.innerEnd ?? -1
+}
+
 function parseInlineNodes(text: string): NovelInlineNode[] {
   const nodes: NovelInlineNode[] = []
   let buffer = ""
@@ -216,6 +220,10 @@ function renderNodesToHtml(nodes: NovelInlineNode[], linkMode: "webview" | "xhtm
       continue
     }
     if (node.type === "link") {
+      if (!/^https?:\/\/[^\s/]/i.test(node.url) || /[\u0000-\u001f\u007f]/.test(node.url)) {
+        out += escapeNovelHtml(node.title)
+        continue
+      }
       const href = linkMode === "xhtml"
         ? node.url
         : `javascript:handleLinkClick(${JSON.stringify(node.url)})`

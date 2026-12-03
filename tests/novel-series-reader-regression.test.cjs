@@ -21,9 +21,10 @@ function load(file, mocks = {}, globals = {}) {
 }
 const readerFile = "Pix-Scripting/src/ui/NovelReader.tsx"
 const readerSource = fs.readFileSync(readerFile, "utf8")
+const inlineMarkup = load("Pix-Scripting/src/ui/novelInlineMarkup.ts")
 const reader = evaluate(readerSource.slice(readerSource.indexOf("export function escapeHtml"),
   readerSource.indexOf("function getLocalImageDataUrl")), readerFile, {},
-  load("Pix-Scripting/src/ui/novelInlineMarkup.ts"))
+  inlineMarkup)
 const novelExport = load("Pix-Scripting/src/store/novelExport.ts")
 const ledgerModule = load("Pix-Scripting/src/store/novelTranslationLedger.ts",
   { "./novelAnchor": load("Pix-Scripting/src/store/novelAnchor.ts") })
@@ -355,4 +356,25 @@ test("正文以分页符开头时保留空白第一页", () => {
   assert.deepEqual(Array.from(pages, page => page.page), [1, 2])
   assert.equal(pages[0].items.length, 0)
   assert.ok(pages[1].items.some(item => item.text === "第二页"))
+})
+
+test("正文行内可混用分页、章节与两类插图标记", () => {
+  const image = { novelImageId: "99" }
+  const chunks = reader.parseNovelToChunks(
+    "甲[newpage][chapter:[b:第二页]]乙[[uploadedimage:99-1]][pixivimage:123-2]丙\n\n丁",
+    { "99": image }
+  )
+  assert.deepEqual(Array.from(chunks, chunk => chunk.type),
+    ["text", "newpage", "chapter", "text", "uploadedimage", "pixivimage", "text"])
+  assert.equal(chunks[2].title, "第二页")
+  assert.equal(chunks[4].info, image)
+  assert.equal(chunks[5].page, 2)
+  assert.equal(chunks[6].text, "丙\n\n丁")
+})
+
+test("小说链接仅将 HTTP 和 HTTPS 链接渲染为可点击内容", () => {
+  for (const render of [reader.formatPixivRubyToHtml, inlineMarkup.formatNovelInlineXHtml]) {
+    assert.match(render("[[jumpuri:示例 > https://example.com]]"), /<a href=/)
+    assert.equal(render("[[jumpuri:危险链接 > javascript:alert(1)]]"), "危险链接")
+  }
 })
