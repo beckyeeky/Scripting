@@ -405,11 +405,12 @@ test("换章后跳页与书签归属新作品，绝不回写原作品", async ()
   const harness = createHarness()
   await harness.runtime.settle()
 
-  // 1) 原作品内的跳页仍然走父级回调，保持普通阅读器兼容
-  const picker = findNode(harness.tree, (node) => node.type === "Picker")
-  assert.ok(picker, "多页小说必须渲染页码选择器")
-  picker.props.onChanged(2)
-  assert.deepEqual(harness.jumpCalls, [[2]], "原作品跳页仍走父级回调，保持兼容")
+  const outlineProps = (tree) => findNode(tree, node =>
+    node.props?.sheet?.content?.type === "NovelOutlineSearchSheet").props.sheet.content.props
+
+  // 1) 目录跳页在原作品上仍走父级回调。
+  outlineProps(harness.tree).onPageJump(2)
+  assert.deepEqual(harness.jumpCalls, [[2]])
 
   // 2) 内部换章到第 2 话
   harness.handlers.onSeriesNav({ action: "next", id: 2, owner: generationOf(harness.loaded[0]) })
@@ -417,9 +418,7 @@ test("换章后跳页与书签归属新作品，绝不回写原作品", async ()
 
   // 3) 书签页显示当前作品自己的书签（缓存第 3 页），不沿用原作品第 1 页
   let tree = harness.runtime.render()
-  const texts = collectStrings(tree)
-  assert.ok(texts.some((text) => text.includes("第 3 页（书签）")), "书签页码必须来自当前作品")
-  assert.ok(!texts.some((text) => text.includes("第 1 页（书签）")), "不得沿用原作品书签页码")
+  assert.equal(outlineProps(tree).markerPage, 3, "目录应显示当前作品自己的书签")
 
   // 4) 换章后打书签：写到新作品，且沿用新作品原有书签状态
   let markerButton = findNode(tree, (node) =>
@@ -434,9 +433,7 @@ test("换章后跳页与书签归属新作品，绝不回写原作品", async ()
   )
 
   // 5) 换章后跳页：记录到新作品，且不再回调原作品
-  const pickerAfterSwitch = findNode(harness.runtime.render(), (node) => node.type === "Picker")
-  assert.ok(pickerAfterSwitch)
-  pickerAfterSwitch.props.onChanged(3)
+  outlineProps(harness.runtime.render()).onPageJump(3)
   assert.deepEqual(harness.jumpCalls, [[2]], "换章后不得再把新作品页码回调给原作品")
   assert.deepEqual(
     Array.from(harness.progressCalls, (call) => `${call[0]}|${call[1]}|${call[2]}`),
@@ -531,8 +528,10 @@ for (const direction of ["horizontal", "vertical"]) {
         const topBar = findNode(tree, node => node.type === "VStack" && node.props.allowsHitTesting === !hidden)
         assert.ok(topBar, "自绘顶部栏应随控件显示状态启用交互")
         assert.equal(topBar.props.opacity, hidden ? 0 : 1)
-        assert.ok(findNode(topBar, node => node.type === "Button" && hasDescendantImage(node, /^list\.bullet\.indent$/)),
-          "自绘顶部栏应保留目录检索入口")
+        assert.equal(findNode(topBar, node => node.type === "Button" && hasDescendantImage(node, /^list\.bullet$/)), null)
+        const bottomBar = findNode(tree, node => node.type === "VStack" && node.props.frame?.alignment === "bottom")
+        assert.ok(findNode(bottomBar, node => node.type === "Button" && hasDescendantImage(node, /^list\.bullet$/)),
+          "目录检索入口位于底部右侧")
         assert.ok(findNode(topBar, node => node.type === "Menu"), "翻译菜单应位于自绘顶部栏")
         const toggle = findNode(tree, node => node.type === "Button" && node.props.title === "显示原文")
         assert.ok(toggle, "顶部菜单保留原文/译文切换")
@@ -550,7 +549,7 @@ for (const direction of ["horizontal", "vertical"]) {
             assert.deepEqual(Array.from(calls[1][1]), ["bad"])
             assert.equal(calls[1][2], true)
           }
-          harness.handlers.onScrollState({ owner: generationOf(harness.loaded[0]), scrolling: true })
+          harness.handlers.toggleControls({ owner: generationOf(harness.loaded[0]) })
           await harness.runtime.settle()
         }
       }
@@ -575,11 +574,11 @@ for (const direction of ["horizontal", "vertical"]) {
 }
 
 
-test("自绘顶部栏的目录检索按钮能打开面板", async () => {
+test("底部右侧目录检索按钮能打开面板", async () => {
   const harness = createHarness()
   await harness.runtime.settle()
   let tree = harness.runtime.render()
-  const outline = findNode(tree, node => node.type === "Button" && hasDescendantImage(node, /^list\.bullet\.indent$/))
+  const outline = findNode(tree, node => node.type === "Button" && hasDescendantImage(node, /^list\.bullet$/))
   assert.ok(outline)
   outline.props.action()
   await harness.runtime.settle()
@@ -589,7 +588,7 @@ test("自绘顶部栏的目录检索按钮能打开面板", async () => {
   assert.equal(host.props.sheet.isPresented, true)
 })
 
-test("底栏页码控制器随 controlsVisible 禁用命中测试，离线提示横幅禁用命中并避让顶栏", async () => {
+test("底部双按钮随显隐禁用命中测试，离线提示横幅禁用命中并避让顶栏", async () => {
   let failNetwork = false
   const harness = createHarness({
     novelViewerData: async () => {
@@ -606,11 +605,11 @@ test("底栏页码控制器随 controlsVisible 禁用命中测试，离线提示
 
   let tree = harness.runtime.render()
   let bottomBar = findNode(tree, node => node.type === "VStack" && node.props?.frame?.alignment === "bottom")
-  assert.ok(bottomBar, "多页小说应渲染底部页码栏")
+  assert.ok(bottomBar, "多页小说应渲染底部双按钮")
   assert.equal(bottomBar.props.allowsHitTesting, true)
 
   // 触发控件隐藏
-  harness.handlers.onScrollState({ owner: generationOf(harness.loaded[0]), scrolling: true })
+  harness.handlers.toggleControls({ owner: generationOf(harness.loaded[0]) })
   await harness.runtime.settle()
   tree = harness.runtime.render()
   bottomBar = findNode(tree, node => node.type === "VStack" && node.props?.frame?.alignment === "bottom")

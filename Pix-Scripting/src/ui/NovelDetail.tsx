@@ -3,17 +3,11 @@ import {
   Device,
   Divider,
   DragGesture,
-  FlowLayout,
-  GlassEffectContainer,
   Group,
   HStack,
   Image,
-  LazyVStack,
   LongPressGesture,
   Menu,
-  NavigationLink,
-  Picker,
-  ProgressView,
   Rectangle,
   ScrollView,
   ScrollViewReader,
@@ -28,10 +22,9 @@ import {
   VStack,
   ZStack,
   VirtualNode,
-  type Color,
   type ScrollViewProxy,
 } from "scripting"
-import { appGlass, appInteractiveGlass, appThemeColor } from "./components/glass"
+import { appInteractiveGlass } from "./components/glass"
 import { shadowFloat } from "./components/shadow"
 import {
   addNovelBookmark,
@@ -39,22 +32,18 @@ import {
   deleteNovelMarker,
   followDetail,
   followUser,
-  nextNovels,
   novelBookmarkDetail,
   novelBookmarkTags,
   novelDetail,
   novelViewerData,
   illustrationDetail,
-  relatedNovels,
   removeNovelBookmark,
   unfollowUser,
-  userNovels,
 } from "../api/pixiv"
 import { session } from "../api/session"
 import { triggerHaptic } from "../platform/haptics"
 import { exportNovelToEpub, exportNovelToText } from "../downloader"
 import {
-  currentBatchSize,
   useAsyncGuard,
   useLatest,
   useNovelBookmark,
@@ -62,12 +51,11 @@ import {
   useLayoutMetrics,
   useOpenBookmarkDetailListener,
   useOpenRelatedUsersListener,
-  usePagedList,
   waitForNovelLoadingFeedback,
 } from "./Hooks"
 import { useNovelExperimentalAmbientPalette } from "./ambient"
 import { useFloatingCapsuleHeight } from "./bottomAccessory"
-import { imageUrlOf, loadImage, novelThumbUrlOf, prefetch } from "../image/imageLoader"
+import { imageUrlOf, loadImage } from "../image/imageLoader"
 import {
   recordNovelHistory,
   updateNovelHistoryBookmark,
@@ -93,32 +81,23 @@ import {
   recordNovelMarker,
 } from "../store/bookmarkSync"
 import { cacheNovel, getCachedNovel } from "../store/novelCache"
-import type { PixivIllustration, PixivNovel, PixivNovelDetail, PixivUser, PixivUserPreview, TextEmbeddedImage } from "../types"
+import type { PixivIllustration, PixivNovel, PixivNovelDetail, TextEmbeddedImage } from "../types"
 import {
   loadSettings,
   onSettingsChanged,
 } from "../store/settings"
 import {
   getNovelContentBlockReason,
-  isNovelContentVisible,
 } from "../store/contentFilter"
 import {
   AvatarImage,
   BookmarkDetailSheet,
   ErrorView,
-  ExpandableIntroduction,
-  formatDate,
-  formatNumber,
-  formatWordCount,
   LoadingView,
-  LoadMoreTrigger,
-  NovelCard,
-  RelatedSection,
   RelatedUsersSheet,
-  TagChip,
 } from "./components"
 import { SeriesEpisodePager } from "./SeriesEpisodePager"
-import { NovelReaderView, NovelReaderWebView, parseNovelToChunks } from "./NovelReader"
+import { NovelReaderView, parseNovelToChunks } from "./NovelReader"
 import { NovelOutlineSearchSheet, type NovelJumpTarget } from "./NovelOutlineSearchSheet"
 import { anchorFromReaderMessage, readerJumpPayload } from "./novelReaderRuntime"
 import {
@@ -151,8 +130,8 @@ import {
 import { buildOfflineImageTasks } from "./novelOfflineCapture"
 import { jumpFeedbackText, type ReaderEngineKind } from "../store/novelSearch"
 import { useNovelTranslation } from "./useNovelTranslation"
+import { NovelInfoSheet } from "./NovelInfoSheet"
 import { NovelTranslationStatus } from "./NovelTranslationStatus"
-import { ConnectionRow } from "./components/ConnectionRow"
 import { NovelImmersiveReaderView } from "./NovelImmersiveReader"
 import {
   PAGE_TOOLBAR_BACKGROUND,
@@ -175,7 +154,7 @@ import {
   novelTranslationExportIssue,
 } from "../store/novelExport"
 import { cleanHtmlCaption } from "../api/aiService"
-import { renderDestination, requestPixivRoute } from "../store/routeNavigation"
+import { requestPixivRoute } from "../store/routeNavigation"
 import { AppNavigationLink, useDualRoute } from "./DualRouteContext"
 import { getActiveZoomNamespace } from "./NavigationZoomContext"
 
@@ -1027,6 +1006,7 @@ export function NovelDetailView(props: { novelID: number }) {
   )
   const [offlineReading, setOfflineReading] = useState(false)
   const [showOutlineSearch, setShowOutlineSearch] = useState(false)
+  const [showInfo, setShowInfo] = useState(false)
   /** 续读/目录检索恢复的说明文案（精确命中不打扰用户） */
   const [anchorNotice, setAnchorNotice] = useState<string | null>(null)
   /**
@@ -1627,55 +1607,40 @@ export function NovelDetailView(props: { novelID: number }) {
     )
   }
 
-  function renderImmersiveButton() {
-    if (!current || !immersiveReaderEnabled) return null
-
-    return (
-      <Button
-        buttonStyle="plain"
-        disabled={!text}
-        action={() => setShowImmersiveReader(true)}
-      >
-        <ZStack
-          alignment="center"
-          frame={{ width: 46, height: 46 }}
-          glassEffect={appInteractiveGlass("circle")}
-          contentShape="circle"
-          shadow={shadowFloat}
-        >
-          <Image
-            systemName="arrow.up.left.and.arrow.down.right"
-            font="headline"
-            fontWeight="semibold"
-            foregroundStyle={text ? "label" : "secondaryLabel"}
-          />
+  function renderFloatingActionLayer() {
+    const quickButton = renderQuickButton()
+    const outlineButton = text ? (
+      <Button buttonStyle="plain" accessibilityLabel="目录与正文检索" action={() => {
+        triggerHaptic("light")
+        setShowOutlineSearch(true)
+      }}>
+        <ZStack frame={{ width: 46, height: 46 }} alignment="center"
+          glassEffect={appInteractiveGlass("circle")} contentShape="circle" shadow={shadowFloat}>
+          <Image systemName="list.bullet" font="headline" fontWeight="semibold" />
+        </ZStack>
+      </Button>
+    ) : null
+    const infoButton = (
+      <Button buttonStyle="plain" accessibilityLabel="作品信息" action={() => {
+        triggerHaptic("light")
+        setShowInfo(true)
+      }}>
+        <ZStack frame={{ width: 46, height: 46 }} alignment="center"
+          glassEffect={appInteractiveGlass("circle")} contentShape="circle" shadow={shadowFloat}>
+          <Image systemName="text.book.closed" font="headline" fontWeight="semibold" />
         </ZStack>
       </Button>
     )
-  }
-
-  function renderFloatingActionLayer() {
-    if (!current) return null
-
-    const immersivePos = quickActionPos === "leading" ? "trailing" : "leading"
-    const quickBtn = renderQuickButton()
-    const immersiveBtn = renderImmersiveButton()
-
-    const bottomPadding = 20 + bottomOverlayInset
+    const leading = quickActionPos === "leading" ? quickButton : outlineButton
+    const trailing = quickActionPos === "trailing" ? quickButton : outlineButton
 
     return (
-      <HStack
-        alignment="center"
-        frame={{ maxWidth: "infinity" }}
-        padding={{ bottom: bottomPadding, horizontal: 30 }}
-      >
-        {/* 左侧区域 */}
-        {immersivePos === "leading" ? immersiveBtn : quickBtn}
-
+      <HStack alignment="center" frame={{ maxWidth: "infinity" }}
+        padding={{ bottom: 20 + bottomOverlayInset, horizontal: 30 }}>
+        {leading ?? infoButton}
         <Spacer />
-
-        {/* 右侧区域 */}
-        {immersivePos === "trailing" ? immersiveBtn : quickBtn}
+        {leading && trailing ? <Group>{infoButton}<Spacer /></Group> : null}
+        {trailing ?? (leading ? infoButton : null)}
       </HStack>
     )
   }
@@ -1880,8 +1845,7 @@ export function NovelDetailView(props: { novelID: number }) {
                           : []),
                       ]),
                   <Menu label={<Image systemName="ellipsis.circle" />}>
-                    {/* iPad 分栏兜底：开关关着时底部不渲染浮球，改从「更多」进入 */}
-                    {isSplitViewActive && !immersiveReaderEnabled ? (
+                    {immersiveReaderEnabled || isSplitViewActive ? (
                       <Button
                         title="沉浸阅读"
                         systemImage="arrow.up.left.and.arrow.down.right"
@@ -1889,7 +1853,7 @@ export function NovelDetailView(props: { novelID: number }) {
                         action={() => setShowImmersiveReader(true)}
                       />
                     ) : null}
-                    {isSplitViewActive && !immersiveReaderEnabled ? <Divider /> : null}
+                    {immersiveReaderEnabled || isSplitViewActive ? <Divider /> : null}
                     {!isAppleMusic && isFullScreenPad && !hasFreedSlot ? (
                       <Button
                         title="主页"
@@ -2028,6 +1992,7 @@ export function NovelDetailView(props: { novelID: number }) {
                 }}
               />
             </Menu>
+            <Button title="作品信息" systemImage="text.book.closed" action={() => setShowInfo(true)} />
             <Menu title="信息" systemImage="info.circle">
               <Button
                 title={`作者：${current.user.name}`}
@@ -2099,151 +2064,8 @@ export function NovelDetailView(props: { novelID: number }) {
         frame={{ maxWidth: "infinity" }}
         scrollTargetLayout={true}
       >
-        <VStack key="novel-header-content" alignment="leading" spacing={12} padding={{ horizontal: 8, top: 12 }}>
-          <VStack alignment="leading" spacing={8}>
-            {/* 小说标题 */}
-            <Text font="subheadline" fontWeight="semibold" foregroundStyle="secondaryLabel">
-              {displayedTitle}
-            </Text>
+        <VStack key="novel-header-content" frame={{ height: 1 }} />
 
-            {/* 统计指标 */}
-            <HStack spacing={10}>
-              <HStack spacing={3}>
-                <Image systemName="eye" font="footnote" />
-                <Text font="footnote">
-                  {formatNumber(current.total_view)}
-                </Text>
-              </HStack>
-              <HStack spacing={3}>
-                <Image systemName="heart" font="footnote" />
-                <Text font="footnote">
-                  {formatNumber(current.total_bookmarks)}
-                </Text>
-              </HStack>
-              <Button
-                buttonStyle="plain"
-                action={() => {
-                  triggerHaptic("selection")
-                  setShowComments(true)
-                }}
-              >
-                <HStack spacing={3}>
-                  <Image systemName="bubble.left" font="footnote" foregroundStyle={appThemeColor("systemBlue")} />
-                  <Text font="footnote">
-                    {formatNumber(current.total_comments)}
-                  </Text>
-                </HStack>
-              </Button>
-              {Boolean(current.text_length || text.length) && (
-                <HStack spacing={3}>
-                  <Image systemName="character.cursor.ibeam" font="footnote" />
-                  <Text font="footnote">
-                    {formatWordCount(current.text_length ?? text.length)}
-                  </Text>
-                </HStack>
-              )}
-              <Text font="footnote">
-                {formatDate(current.create_date)}
-              </Text>
-            </HStack>
-          </VStack>
-
-          {/* 系列 */}
-          {Boolean(resolvedSeriesID) || Boolean(current.series_prev?.id) || Boolean(current.series_next?.id) ? (
-            <VStack alignment="leading" spacing={6} frame={{ maxWidth: "infinity" }}>
-              <Text font="subheadline" fontWeight="semibold" foregroundStyle="secondaryLabel">
-                系列
-              </Text>
-              <VStack
-                alignment="leading"
-                spacing={10}
-                padding={{ top: 12, horizontal: 12, bottom: 12 }}
-                glassEffect={appGlass({ type: "rect", cornerRadius: 14 })}
-                frame={{ maxWidth: "infinity" }}
-                contentShape="rect"
-              >
-                {Boolean(resolvedSeriesID) ? (
-                  <AppNavigationLink
-                    value={`novelSeries:${resolvedSeriesID}`}
-                    frame={{ maxWidth: "infinity" }}
-                  >
-                    <HStack alignment="center" spacing={8} frame={{ maxWidth: "infinity" }}>
-                      <Text
-                        font="subheadline"
-                        fontWeight="semibold"
-                        foregroundStyle="tintColor"
-                        lineLimit={2}
-                      >
-                        {resolvedSeriesTitle || "系列详情"}
-                      </Text>
-                      <Spacer />
-                      <Image
-                        systemName="chevron.right"
-                        font="footnote"
-                        fontWeight="semibold"
-                        foregroundStyle="secondaryLabel"
-                      />
-                    </HStack>
-                  </AppNavigationLink>
-                ) : null}
-
-                {(Boolean(current.series_prev?.id) || Boolean(current.series_next?.id)) &&
-                Boolean(resolvedSeriesID) ? (
-                  <Divider />
-                ) : null}
-
-                {Boolean(current.series_prev?.id) && current.series_prev ? (
-                  <AppNavigationLink value={`novel:${current.series_prev.id}`}>
-                    <Text font="subheadline" foregroundStyle="tintColor" lineLimit={1}>
-                      ← 上一话：{current.series_prev.title || "上一话"}
-                    </Text>
-                  </AppNavigationLink>
-                ) : null}
-
-                {Boolean(current.series_next?.id) && current.series_next ? (
-                  <AppNavigationLink value={`novel:${current.series_next.id}`}>
-                    <Text font="subheadline" foregroundStyle="tintColor" lineLimit={1}>
-                      下一话：{current.series_next.title || "下一话"} →
-                    </Text>
-                  </AppNavigationLink>
-                ) : null}
-              </VStack>
-            </VStack>
-          ) : null}
-
-          {/* 简介 */}
-          <ExpandableIntroduction
-            title="简介"
-            caption={displayedCaption}
-            routeDestination={renderDestination}
-          />
-
-          {/* 标签 */}
-          {current.tags.length > 0 ? (
-            <VStack alignment="leading" spacing={6}>
-              <Text font="subheadline" fontWeight="semibold" foregroundStyle="secondaryLabel">
-                标签
-              </Text>
-              <FlowLayout spacing={4}>
-                {current.tags.map((tag) => (
-                  <TagChip
-                    key={tag.name}
-                    name={tag.name}
-                    tagName={tag.name}
-                    translatedName={tag.translated_name ?? undefined}
-                    value={`novelTag:${encodeURIComponent(tag.name)}`}
-                    compact
-                  />
-                ))}
-              </FlowLayout>
-            </VStack>
-          ) : null}
-        </VStack>
-
-        {/* 正文 */}
-        {text && translationSession && translation ? (
-          <NovelTranslationStatus session={translationSession} snapshot={translation} />
-        ) : null}
         {offlineReading ? (
           <HStack
             key="novel-offline-banner"
@@ -2315,126 +2137,6 @@ export function NovelDetailView(props: { novelID: number }) {
           </VStack>
         )}
 
-        {/* 页数翻页器（内联在本话正文末尾，章节指示器上方） */}
-        <VStack padding={{ horizontal: 20, top: 12, bottom: 8 }} frame={{ maxWidth: "infinity" }}>
-          <GlassEffectContainer>
-            <HStack alignment="center" frame={{ maxWidth: "infinity" }}>
-              {/* 左侧区域（固定宽 80，上一页按钮靠左，第一页时隐藏） */}
-              <HStack alignment="center" frame={{ width: 80, alignment: "leading" }}>
-                {currentPage > 1 ? (
-                  <Button
-                    buttonStyle="plain"
-                    action={() => handlePageChange(currentPage - 1)}
-                  >
-                    <ZStack
-                      alignment="center"
-                      frame={{ width: 36, height: 36 }}
-                      glassEffect={appInteractiveGlass("circle")}
-                      contentShape="circle"
-                      shadow={shadowFloat}
-                    >
-                      <Image
-                        systemName="chevron.left"
-                        font="subheadline"
-                        fontWeight="semibold"
-                        foregroundStyle="tintColor"
-                      />
-                    </ZStack>
-                  </Button>
-                ) : null}
-              </HStack>
-
-              <Spacer />
-
-              {/* 中间区域（独立页码毛玻璃胶囊选择器，始终严格居中） */}
-              <Menu
-                menuStyle="borderlessButton"
-                label={
-                  <HStack
-                    spacing={6}
-                    alignment="center"
-                    padding={{ horizontal: 14, vertical: 8 }}
-                    glassEffect={appInteractiveGlass("capsule")}
-                    contentShape="capsule"
-                    shadow={shadowFloat}
-                  >
-                    <Text font="body" foregroundStyle="label">
-                      {currentPage} / {totalPages}
-                    </Text>
-                    <Image
-                      systemName="chevron.up.chevron.down"
-                      font="caption"
-                      foregroundStyle="secondaryLabel"
-                    />
-                  </HStack>
-                }
-              >
-                <Picker
-                  title=""
-                  value={currentPage}
-                  onChanged={(val: number) => handlePageChange(Number(val))}
-                >
-                  {Array.from({ length: totalPages }, (_, i) => totalPages - i).map((p) => (
-                    <Text key={p} tag={p}>
-                      {`第 ${p} 页${p === markerPage ? "（书签）" : ""}`}
-                    </Text>
-                  ))}
-                </Picker>
-              </Menu>
-
-              <Spacer />
-
-              {/* 右侧区域（固定宽 80，书签和下一页按钮靠右，最后一页隐藏下一页按钮） */}
-              <HStack spacing={8} alignment="center" frame={{ width: 80, alignment: "trailing" }}>
-                <Button
-                  buttonStyle="plain"
-                  disabled={markerBusy}
-                  action={() => {
-                    void handleToggleMarker()
-                  }}
-                >
-                  <ZStack
-                    alignment="center"
-                    frame={{ width: 36, height: 36 }}
-                    glassEffect={appInteractiveGlass("circle")}
-                    contentShape="circle"
-                    shadow={shadowFloat}
-                  >
-                    <Image
-                      systemName={markerPage === currentPage ? "book.pages.fill" : "book.pages"}
-                      font="subheadline"
-                      fontWeight="semibold"
-                      foregroundStyle={markerPage === currentPage ? "tintColor" : "secondaryLabel"}
-                    />
-                  </ZStack>
-                </Button>
-
-                {currentPage < totalPages ? (
-                  <Button
-                    buttonStyle="plain"
-                    action={() => handlePageChange(currentPage + 1)}
-                  >
-                    <ZStack
-                      alignment="center"
-                      frame={{ width: 36, height: 36 }}
-                      glassEffect={appInteractiveGlass("circle")}
-                      contentShape="circle"
-                      shadow={shadowFloat}
-                    >
-                      <Image
-                        systemName="chevron.right"
-                        font="subheadline"
-                        fontWeight="semibold"
-                        foregroundStyle="tintColor"
-                      />
-                    </ZStack>
-                  </Button>
-                ) : null}
-              </HStack>
-            </HStack>
-          </GlassEffectContainer>
-        </VStack>
-
         {/* 话数翻页器 */}
         <VStack key="novel-series-pager">
           <SeriesEpisodePager
@@ -2448,26 +2150,41 @@ export function NovelDetailView(props: { novelID: number }) {
           />
         </VStack>
 
-        {/* 作者名片与作品橱窗 */}
-        <NovelAuthorCard
-          user={current.user}
-          onFollowSuccess={() => {
-            if (loadSettings().showRelatedUsersOnFollow) {
-              setShowRelatedUsers(true)
-            }
-          }}
-        />
-
-        {/* 相关作品 */}
-        <VStack key={`novel-related-${current.id}`}>
-          <RelatedNovelsSection
-            key={`related-novels-${current.id}`}
-            novelID={current.id}
-            ready={!loading && readerReady}
-          />
-        </VStack>
+        <VStack frame={{ height: 64 + bottomOverlayInset }} />
       </VStack>
 
+      <VStack
+        sheet={{
+          isPresented: showInfo,
+          onChanged: setShowInfo,
+          content: showInfo ? (
+            <NovelInfoSheet
+              novel={current}
+              displayedTitle={displayedTitle}
+              displayedCaption={displayedCaption}
+              textLength={current.text_length ?? text?.length ?? 0}
+              seriesID={resolvedSeriesID}
+              seriesTitle={resolvedSeriesTitle}
+              coverUrl={coverUrl}
+              readerReady={readerReady}
+              translationStatus={text && translationSession && translation
+                ? <NovelTranslationStatus session={translationSession} snapshot={translation} />
+                : undefined}
+              onClose={() => setShowInfo(false)}
+              onNavigateAway={() => setShowInfo(false)}
+              onOpenComments={() => {
+                setShowInfo(false)
+                setTimeout(() => setShowComments(true), 320)
+              }}
+              onFollowSuccess={() => {
+                if (!loadSettings().showRelatedUsersOnFollow) return
+                setShowInfo(false)
+                setTimeout(() => setShowRelatedUsers(true), 320)
+              }}
+            />
+          ) : <VStack />,
+        }}
+      />
       <VStack
         sheet={{
           content: (
@@ -2558,6 +2275,8 @@ export function NovelDetailView(props: { novelID: number }) {
               translation={translation}
               currentChunkId={lastRecordedChunkRef.current}
               currentPage={currentPage}
+              markerPage={markerPage}
+              onPageJump={handlePageChange}
               onJump={handleOutlineSearchJump}
               onReturn={handleReturnToOutline}
               canReturn={canReturnToOutline}
@@ -2644,141 +2363,5 @@ export function NovelDetailView(props: { novelID: number }) {
       </ScrollViewReader>
       {renderFloatingActionLayer()}
     </ZStack>
-  )
-}
-
-function NovelAuthorCard(props: {
-  user: PixivUser
-  onFollowSuccess?: (restrict: "public" | "private") => void
-}) {
-  const { user, onFollowSuccess } = props
-  const [novels, setNovels] = useState<PixivNovel[]>([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    let ok = true
-    setLoading(true)
-    void session.call((t: string) => userNovels(user.id, t)).then((r) => {
-      if (!ok) return
-      const list = r.items ?? []
-      setNovels(list)
-      setLoading(false)
-      if (list.length) prefetch(list.slice(0, 3).map(novelThumbUrlOf))
-    }).catch(() => {
-      if (ok) setLoading(false)
-    })
-    return () => { ok = false }
-  }, [user.id])
-
-  const preview: PixivUserPreview = { user, illusts: [], novels, is_muted: false }
-
-  return (
-    <VStack alignment="leading" spacing={6} padding={{ horizontal: 8 }} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-      <Text font="subheadline" fontWeight="semibold" foregroundStyle="secondaryLabel">创作者</Text>
-      <ConnectionRow preview={preview} loading={loading} onFollowSuccess={onFollowSuccess} />
-    </VStack>
-  )
-}
-
-function RelatedNovelsSection(props: {
-  novelID: number
-  ready?: boolean
-}) {
-  const { novelID, ready = true } = props
-
-  // 1. 网络层：主正文就绪后后台请求相关作品，避免与正文抢占网络带宽和调度队列
-  const paged = usePagedList<PixivNovel>({
-    first: (token) => relatedNovels(novelID, token),
-    more: (nextURL, token) => nextNovels(nextURL, token),
-    filter: (items) => filterRelatedNovels(items, novelID),
-    deps: [novelID],
-    enabled: ready,
-    onBatchPublished: (_, pendingItems) =>
-      prefetch(pendingItems.slice(0, currentBatchSize()).map(novelThumbUrlOf)).cancel,
-  })
-  const pagedRef = useLatest(paged)
-
-  // 2. UI交互层：正文末尾触底后播放加载动画，人为提供缓冲防止手势滚过
-  const [revealed, setRevealed] = useState(false)
-  const [animating, setAnimating] = useState(false)
-  const animatingTaskRef = useRef<number>(0)
-
-  useEffect(() => {
-    return onSettingsChanged(() => {
-      pagedRef.current.reapplyFilter()
-    })
-  }, [])
-
-  const handleBottomAppear = useCallback(() => {
-    if (revealed || animating) return
-    const taskId = ++animatingTaskRef.current
-    setAnimating(true)
-    void waitForNovelLoadingFeedback().then(() => {
-      if (animatingTaskRef.current === taskId) {
-        setAnimating(false)
-        setRevealed(true)
-      }
-    })
-  }, [revealed, animating])
-
-  if (!ready) {
-    return null
-  }
-
-  // 尚未触底：正文末尾放置 LazyVStack 触底哨兵，不提前渲染卡片列表，防止用户惯性滚过
-  if (!revealed && !animating) {
-    return (
-      <LazyVStack alignment="leading" spacing={0} frame={{ maxWidth: "infinity" }}>
-        <VStack
-          key={`novel-related-trigger:${novelID}`}
-          spacing={0}
-          frame={{ height: 44, maxWidth: "infinity" }}
-          onAppear={handleBottomAppear}
-        />
-      </LazyVStack>
-    )
-  }
-
-  // 触底动画播放中（展示设置中的 novelLoadingDuration，默认 2000ms）或数据仍在后台加载中
-  const showLoading = animating || paged.initialLoading
-
-  return (
-    <RelatedSection
-      initialLoading={showLoading}
-      error={paged.error}
-      items={paged.items}
-      onRetry={() => {
-        handleBottomAppear()
-        paged.refresh()
-      }}
-      renderContent={(items) => (
-        <LazyVStack alignment="leading" spacing={8} padding={{ horizontal: 8 }}>
-          {items.map((novel, index) => (
-            <NovelCard key={novel.id} novel={novel} priority={index} />
-          ))}
-          <LoadMoreTrigger
-            anchor={items[items.length - 1].id}
-            onLoadMore={paged.loadMore}
-            hasMore={paged.hasMore}
-            isLoading={paged.loadingMore}
-            loadMoreError={paged.loadMoreError}
-            onRetry={paged.retryLoadMore}
-            bottomInset={0}
-          />
-        </LazyVStack>
-      )}
-    />
-  )
-}
-
-function filterRelatedNovels(
-  items: PixivNovel[],
-  currentNovelID?: number
-): PixivNovel[] {
-  const settings = loadSettings()
-  return items.filter(
-    (item) =>
-      item.id !== currentNovelID &&
-      isNovelContentVisible(item, settings)
   )
 }

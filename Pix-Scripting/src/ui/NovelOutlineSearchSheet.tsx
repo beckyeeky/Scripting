@@ -55,6 +55,8 @@ export interface NovelOutlineSearchSheetProps {
   /** 当前阅读块 id，用于目录高亮 */
   currentChunkId?: string | null
   currentPage?: number
+  markerPage?: number | null
+  onPageJump?: (page: number) => void
   /** 跳转回调：调用方负责滚动 + 高亮 */
   onJump: (target: NovelJumpTarget) => void
   /** 返回跳转前的位置；未发生过跳转时禁用 */
@@ -70,14 +72,22 @@ export interface NovelOutlineSearchSheetProps {
  * 绝不把系列目录混进本篇目录。
  */
 export function NovelOutlineSearchSheet(props: NovelOutlineSearchSheetProps) {
-  const { title, chunks, translation, currentChunkId, currentPage, onJump, onReturn, canReturn, onClose } = props
+  const { title, chunks, translation, currentChunkId, currentPage, markerPage, onPageJump, onJump, onReturn, canReturn, onClose } = props
   const [tab, setTab] = useState<"outline" | "search">("outline")
   const [query, setQuery] = useState("")
   const [hitIndex, setHitIndex] = useState(-1)
 
   const effectiveTitle = useMemo(() => resolveOutlineTitle(title, translation), [title, translation])
   const list = useMemo<AnchorChunkLike[]>(() => resolveSearchableChunks(chunks, translation), [chunks, translation])
-  const outline = useMemo(() => buildEpisodeOutline(list), [list])
+  const outline = useMemo(() => {
+    const entries = buildEpisodeOutline(list)
+    if (onPageJump && entries.some((entry) => entry.kind === "newpage") &&
+        !entries.some((entry) => entry.id === "page-1")) {
+      // 仅补目录条目，避免把视觉上的第 1 页写进正文或 EPUB。
+      entries.unshift({ id: "page-1", kind: "newpage", title: "", page: 1, chunkIndex: -1 })
+    }
+    return entries
+  }, [list, onPageJump])
   const indexById = useMemo(() => {
     const map = new Map<string, number>()
     list.forEach((chunk, index) => map.set(chunk.id, index))
@@ -110,9 +120,14 @@ export function NovelOutlineSearchSheet(props: NovelOutlineSearchSheetProps) {
   }, [hits, onJump])
 
   const handleOutlineJump = useCallback((entry: NovelOutlineEntry) => {
-    triggerHaptic("selection")
-    onJump({ chunkId: entry.id, offset: 0, page: entry.page, from: "outline" })
-  }, [onJump])
+    if (entry.kind === "newpage" && onPageJump) {
+      onPageJump(entry.page)
+    } else {
+      triggerHaptic("selection")
+      onJump({ chunkId: entry.id, offset: 0, page: entry.page, from: "outline" })
+    }
+    onClose?.()
+  }, [onClose, onJump, onPageJump])
 
   return (
     <NavigationStack
@@ -144,7 +159,7 @@ export function NovelOutlineSearchSheet(props: NovelOutlineSearchSheetProps) {
             <VStack alignment="leading" spacing={8} frame={{ maxWidth: "infinity" }}>
               {outline.length === 0 ? (
                 <Text font="footnote" foregroundStyle="secondaryLabel">
-                  本篇没有章节或分页标记；如需要可在正文中使用 [chapter:标题] 与 [newpage]。
+                  本篇没有章节或分页。
                 </Text>
               ) : (
                 <VStack
@@ -178,7 +193,7 @@ export function NovelOutlineSearchSheet(props: NovelOutlineSearchSheetProps) {
                               foregroundStyle={active?.id === entry.id ? "systemBlue" : "label"}
                               lineLimit={2}
                             >
-                              {outlineEntryLabel(entry)}
+                              {outlineEntryLabel(entry)}{entry.kind === "newpage" && entry.page === markerPage ? "（书签）" : ""}
                             </Text>
                             <Text font="caption2" foregroundStyle="secondaryLabel">
                               {entry.kind === "chapter" ? `第 ${entry.page} 页` : "分页标记"}

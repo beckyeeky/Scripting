@@ -263,6 +263,8 @@ function mountNovelDetail(options = {}) {
       "Image", "LazyVStack", "LongPressGesture", "Menu", "NavigationLink", "Picker", "ProgressView",
       "Rectangle", "ScrollView", "ScrollViewReader", "Spacer", "Text", "VStack", "ZStack",
     ]),
+    DragGesture: () => ({ onChanged() { return this }, onEnded() { return this } }),
+    LongPressGesture: () => ({ onEnded() { return this } }),
     Device: { isiPad: false, isLandscape: false, screen: { width: 390, height: 844 } },
     useCallback: (...a) => runtime.hooks.useCallback(...a),
     useEffect: (...a) => runtime.hooks.useEffect(...a),
@@ -388,8 +390,9 @@ function mountNovelDetail(options = {}) {
     "../store/novelOfflineImages": stack.library,
     "./novelOfflineCapture": stack.library,
     "../store/novelSearch": { jumpFeedbackText: () => "", NOVEL_SEARCH_KIND: {} },
-    "./useNovelTranslation": { useNovelTranslation: () => ({ session: null, snapshot: null }) },
+    "./useNovelTranslation": { useNovelTranslation: () => options.translation ?? { session: null, snapshot: null } },
     "./NovelTranslationStatus": { NovelTranslationStatus: "NovelTranslationStatus" },
+    "./NovelInfoSheet": { NovelInfoSheet: "NovelInfoSheet" },
     "./components/ConnectionRow": { ConnectionRow: "ConnectionRow" },
     "./NovelImmersiveReader": { NovelImmersiveReaderView: "NovelImmersiveReaderView" },
     "./components/pageChrome": {
@@ -664,6 +667,35 @@ test("小说详情：网络失败回退离线书库后可重渲染，离线系�
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.ok(harness.networkCalls.includes("novelDetail"), "加载副作用应已请求详情接口")
   assert.doesNotThrow(() => harness.runtime.render())
+})
+
+test("小说详情正文独立，作品信息按钮打开翻译详情所在面板", async () => {
+  const snapshot = { mode: "translated", translatedTitle: "译文标题", translatedCaption: "译文简介" }
+  const harness = mountNovelDetail({
+    failNetwork: true,
+    offline: { novelId: 1, title: "原文标题", seriesId: 10, episodeNumber: 2 },
+    translation: { session: {}, snapshot },
+  })
+  harness.mount({ novelID: 1 })
+  harness.runtime.runEffects()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const tree = harness.runtime.render()
+  const infoButton = findNodes(tree, "Button").find((node) =>
+    findNodes(node, "Image").some((icon) => icon.props.systemName === "text.book.closed"))
+  assert.ok(infoButton)
+  infoButton.props.action()
+  const scroll = findNodes(harness.runtime.render(), "ScrollViewReader")[0]
+  const renderScroll = [scroll.props.children].flat().find((child) => typeof child === "function")
+  const content = renderScroll({ scrollTo() {} })
+  assert.ok(findNodes(content, "NovelReaderView").length)
+  assert.equal(findNodes(content, "NovelTranslationStatus").length, 0)
+  const panel = findNodes(content, "VStack").map((node) => node.props.sheet).find((sheet) =>
+    sheet?.content?.type === "NovelInfoSheet")
+  assert.equal(panel.isPresented, true)
+  assert.equal(panel.content.props.displayedTitle, "译文标题")
+  assert.equal(panel.content.props.displayedCaption, "译文简介")
+  assert.equal(panel.content.props.translationStatus.props.snapshot, snapshot)
 })
 
 test("小说竖排：NovelReaderView 进入竖向引擎并透传续读锚点与控制器通道", async () => {

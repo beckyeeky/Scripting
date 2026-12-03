@@ -8,7 +8,6 @@ import {
   Image,
   Menu,
   NavigationStack,
-  Picker,
   ProgressView,
   Rectangle,
   ScrollView,
@@ -1023,9 +1022,6 @@ ${NOVEL_READER_RUNTIME_JS}
 
     window.clearReaderHighlight = function() { NovelReaderRuntime.clearHighlight(); };
 
-    var scrollStopTimer = null;
-    var isScrolling = false;
-
     // 程序化滚动（恢复/跳转）不算用户接管；用户一旦主动滚动就放弃自动校正，绝不拉回
     function noteReaderScroll() {
       if (NovelReaderRuntime.noteScroll() && isRestoring) finishSettling();
@@ -1035,15 +1031,6 @@ ${NOVEL_READER_RUNTIME_JS}
     }, { passive: true });
     window.addEventListener("scroll", function() {
       noteReaderScroll();
-      if (!isScrolling) {
-        isScrolling = true;
-        postNovelMessage("onScrollState", { scrolling: true });
-      }
-      if (scrollStopTimer) clearTimeout(scrollStopTimer);
-      scrollStopTimer = setTimeout(function() {
-        isScrolling = false;
-        postNovelMessage("onScrollState", { scrolling: false });
-      }, 1400);
     }, { passive: true });
 
     document.addEventListener("click", function(e) {
@@ -1884,9 +1871,6 @@ ${NOVEL_READER_RUNTIME_JS}
 
     window.clearReaderHighlight = function() { NovelReaderRuntime.clearHighlight(); };
 
-    var scrollStopTimer = null;
-    var isScrolling = false;
-
     var containerEl = document.querySelector(".vertical-container");
     var scrollTarget = containerEl || window;
 
@@ -1895,15 +1879,6 @@ ${NOVEL_READER_RUNTIME_JS}
     }
     scrollTarget.addEventListener("scroll", function() {
       noteReaderScroll();
-      if (!isScrolling) {
-        isScrolling = true;
-        postNovelMessage("onScrollState", { scrolling: true });
-      }
-      if (scrollStopTimer) clearTimeout(scrollStopTimer);
-      scrollStopTimer = setTimeout(function() {
-        isScrolling = false;
-        postNovelMessage("onScrollState", { scrolling: false });
-      }, 1400);
     }, { passive: true });
     window.addEventListener("touchstart", function() {
       NovelReaderRuntime.setSettling(false);
@@ -2113,10 +2088,6 @@ export function NovelImmersiveReaderView(props: NovelImmersiveReaderViewProps) {
     return parseNovelToChunks(activeText, activeImages)
   }, [activeText, activeImages])
 
-  const totalPages = useMemo(() => {
-    return Math.max(1, groupChunksByPage(chunks).length)
-  }, [chunks])
-
   // 正文/解析版本：正文或解析规则变化后，旧锚点按文本锚点安全回退
   const contentVersion = useMemo(() => computeNovelContentVersion(activeText), [activeText])
   const contentVersionRef = useRef(contentVersion)
@@ -2219,6 +2190,14 @@ export function NovelImmersiveReaderView(props: NovelImmersiveReaderViewProps) {
       } else {
         onJumpToPage?.(page)
       }
+      if (settings.pageDisplayMode === "paged") {
+        currentAnchorRef.current = createNovelAnchor({
+          novelId: ownerId,
+          page,
+          contentVersion: contentVersionRef.current,
+        })
+        currentChunkIdRef.current = null
+      }
       const ctrl = controllerRef.current
       if (ctrl) {
         const targetId = `page-${page}`
@@ -2229,7 +2208,7 @@ export function NovelImmersiveReaderView(props: NovelImmersiveReaderViewProps) {
         void ctrl.evaluateJavaScript(script).catch(() => {})
       }
     },
-    [onJumpToPage, novelId]
+    [onJumpToPage, novelId, settings.pageDisplayMode]
   )
 
   // 书签：按「当前作品 + 当前页」写入，跨篇时直接落到该作品自己的书签接口
@@ -2541,12 +2520,6 @@ export function NovelImmersiveReaderView(props: NovelImmersiveReaderViewProps) {
       }
     }).catch(() => {})
 
-    void ctrl.addScriptMessageHandler("onScrollState", (data: any) => {
-      if (isStaleDocument(data)) return
-      const scrolling = Boolean(data?.scrolling)
-      setControlsVisible(!scrolling)
-    }).catch(() => {})
-
     void ctrl.addScriptMessageHandler("toggleControls", (data: any) => {
       if (isStaleDocument(data)) return
       setControlsVisible((prev) => !prev)
@@ -2619,7 +2592,7 @@ export function NovelImmersiveReaderView(props: NovelImmersiveReaderViewProps) {
     const generation = ++htmlGenerationRef.current
     readyGenerationRef.current = 0
     const ctrl = controllerRef.current
-    if (!ctrl || displayedChunks.length === 0) return
+    if (!ctrl || chunks.length === 0) return
 
     // 优先使用内存中的当前锚点；否则回落到已保存进度（含旧记录的 page/chunkId）
     const savedProgress = getNovelProgress(activeNovelId)
@@ -2859,10 +2832,11 @@ export function NovelImmersiveReaderView(props: NovelImmersiveReaderViewProps) {
         opacity={controlsVisible ? 1 : 0}
         animation={{ animation: Animation.smooth({ duration: 0.25 }), value: controlsVisible }}
         allowsHitTesting={controlsVisible}
+        accessibilityHidden={!controlsVisible}
       >
         <HStack alignment="center" spacing={8} frame={{ maxWidth: "infinity" }}>
           {/* 左上角：关闭按钮 */}
-          <Button buttonStyle="plain" action={handleClose}>
+          <Button buttonStyle="plain" accessibilityLabel="关闭沉浸阅读" action={handleClose}>
             <ZStack
               alignment="center"
               frame={{ width: 44, height: 44 }}
@@ -2882,10 +2856,10 @@ export function NovelImmersiveReaderView(props: NovelImmersiveReaderViewProps) {
           <Spacer />
 
           {translationSession && translation ? (
-            <Menu label={
+            <Menu accessibilityLabel="小说翻译" label={
               <ZStack alignment="center" frame={{ width: 44, height: 44 }}
                 glassEffect={appInteractiveGlass("circle")} contentShape="circle"
-                shadow={{ color: "#0000001F", radius: 8, y: 2 }}>
+                shadow={shadowFloat}>
                 <Image systemName="character.book.closed" font="body" fontWeight="medium" foregroundStyle="label" />
               </ZStack>
             }>
@@ -2912,20 +2886,10 @@ export function NovelImmersiveReaderView(props: NovelImmersiveReaderViewProps) {
             </Menu>
           ) : null}
 
-          <Button buttonStyle="plain" action={() => {
-            triggerHaptic("light")
-            setShowOutlineSearch(true)
-          }}>
-            <ZStack alignment="center" frame={{ width: 44, height: 44 }}
-              glassEffect={appInteractiveGlass("circle")} contentShape="circle"
-              shadow={{ color: "#0000001F", radius: 8, y: 2 }}>
-              <Image systemName="list.bullet.indent" font="body" fontWeight="medium" foregroundStyle="label" />
-            </ZStack>
-          </Button>
-
           {/* 右上角：版式设置按钮 */}
           <Button
             buttonStyle="plain"
+            accessibilityLabel="版式设置"
             action={() => {
               triggerHaptic("light")
               setShowTypography(true)
@@ -2973,135 +2937,44 @@ export function NovelImmersiveReaderView(props: NovelImmersiveReaderViewProps) {
         </VStack>
       ) : null}
 
-      {/* 3. 悬浮底栏：页数指示器（多页小说时渲染，带自动轻柔淡出） */}
-      {totalPages > 1 ? (
-        <VStack
-          frame={{ maxWidth: "infinity", maxHeight: "infinity", alignment: "bottom" }}
-          allowsHitTesting={controlsVisible}
-        >
-          <VStack
-            padding={{ horizontal: horizontalInset, bottom: bottomInset }}
-            frame={{ maxWidth: "infinity" }}
-            opacity={controlsVisible ? 1 : 0}
-            animation={{ animation: Animation.smooth({ duration: 0.25 }), value: controlsVisible }}
-            allowsHitTesting={controlsVisible}
-          >
-            <HStack alignment="center" frame={{ maxWidth: "infinity" }}>
-              {/* 左侧：上一页 */}
-              <HStack alignment="center" frame={{ width: 80, alignment: "leading" }}>
-                {currentPage > 1 ? (
-                  <Button
-                    buttonStyle="plain"
-                    action={() => handlePageChange(currentPage - 1)}
-                  >
-                    <ZStack
-                      alignment="center"
-                      frame={{ width: 38, height: 38 }}
-                      glassEffect={appInteractiveGlass("circle")}
-                      contentShape="circle"
-                      shadow={shadowFloat}
-                    >
-                      <Image
-                        systemName="chevron.left"
-                        font="subheadline"
-                        fontWeight="semibold"
-                        foregroundStyle="systemBlue"
-                      />
-                    </ZStack>
-                  </Button>
-                ) : null}
-              </HStack>
+      {/* 与上游一致的底部双球：书签与本篇目录。 */}
+      <VStack frame={{ maxWidth: "infinity", maxHeight: "infinity", alignment: "bottom" }}
+        allowsHitTesting={controlsVisible} accessibilityHidden={!controlsVisible}>
+        <HStack alignment="center" frame={{ maxWidth: "infinity" }}
+          padding={{ horizontal: horizontalInset, bottom: bottomInset }}
+          opacity={controlsVisible ? 1 : 0}
+          animation={{ animation: Animation.smooth({ duration: 0.25 }), value: controlsVisible }}
+          allowsHitTesting={controlsVisible}>
+          {onToggleMarker || onToggleMarkerAtPage || activeNovelId !== novelId ? (
+            <Button buttonStyle="plain" disabled={markerBusy}
+              accessibilityLabel={displayedMarkerPage === currentPage ? "移除本页书签" : "标记本页"}
+              action={() => void handleToggleActiveMarker()}>
+              <ZStack alignment="center" frame={{ width: 46, height: 46 }}
+                glassEffect={appInteractiveGlass("circle")} contentShape="circle" shadow={shadowFloat}>
+                <Image
+                  systemName={displayedMarkerPage === currentPage ? "book.pages.fill" : "book.pages"}
+                  font="headline" fontWeight="semibold"
+                  foregroundStyle={displayedMarkerPage === currentPage ? "tintColor" : "label"}
+                />
+              </ZStack>
+            </Button>
+          ) : null}
 
-              <Spacer />
+          <Spacer />
 
-              {/* 中间：页码毛玻璃胶囊与跳页 Menu Picker */}
-              <Menu
-                menuStyle="borderlessButton"
-                label={
-                  <HStack
-                    spacing={6}
-                    alignment="center"
-                    padding={{ horizontal: 16, vertical: 8 }}
-                    glassEffect={appInteractiveGlass("capsule")}
-                    contentShape="capsule"
-                    shadow={shadowFloat}
-                  >
-                    <Text font="body" foregroundStyle="label">
-                      {currentPage} / {totalPages}
-                    </Text>
-                    <Image
-                      systemName="chevron.up.chevron.down"
-                      font="caption"
-                      foregroundStyle="secondaryLabel"
-                    />
-                  </HStack>
-                }
-              >
-                <Picker
-                  title=""
-                  value={currentPage}
-                  onChanged={(val: number) => handlePageChange(Number(val))}
-                >
-                  {Array.from({ length: totalPages }, (_, i) => totalPages - i).map((p) => (
-                    <Text key={p} tag={p}>
-                      {`第 ${p} 页${p === displayedMarkerPage ? "（书签）" : ""}`}
-                    </Text>
-                  ))}
-                </Picker>
-              </Menu>
-
-              <Spacer />
-
-              {/* 右侧：书签打标与下一页 */}
-              <HStack spacing={8} alignment="center" frame={{ width: 80, alignment: "trailing" }}>
-                {onToggleMarker ? (
-                  <Button
-                    buttonStyle="plain"
-                    action={() => void handleToggleActiveMarker()}
-                  >
-                    <ZStack
-                      alignment="center"
-                      frame={{ width: 38, height: 38 }}
-                      glassEffect={appInteractiveGlass("circle")}
-                      contentShape="circle"
-                      shadow={shadowFloat}
-                    >
-                      <Image
-                        systemName={displayedMarkerPage === currentPage ? "book.pages.fill" : "book.pages"}
-                        font="subheadline"
-                        fontWeight="semibold"
-                        foregroundStyle={displayedMarkerPage === currentPage ? "systemBlue" : "secondaryLabel"}
-                      />
-                    </ZStack>
-                  </Button>
-                ) : null}
-
-                {currentPage < totalPages ? (
-                  <Button
-                    buttonStyle="plain"
-                    action={() => handlePageChange(currentPage + 1)}
-                  >
-                    <ZStack
-                      alignment="center"
-                      frame={{ width: 38, height: 38 }}
-                      glassEffect={appInteractiveGlass("circle")}
-                      contentShape="circle"
-                      shadow={shadowFloat}
-                    >
-                      <Image
-                        systemName="chevron.right"
-                        font="subheadline"
-                        fontWeight="semibold"
-                        foregroundStyle="systemBlue"
-                      />
-                    </ZStack>
-                  </Button>
-                ) : null}
-              </HStack>
-            </HStack>
-          </VStack>
-        </VStack>
-      ) : null}
+          {chunks.length > 0 ? (
+            <Button buttonStyle="plain" accessibilityLabel="目录与正文检索" action={() => {
+              triggerHaptic("light")
+              setShowOutlineSearch(true)
+            }}>
+              <ZStack alignment="center" frame={{ width: 46, height: 46 }}
+                glassEffect={appInteractiveGlass("circle")} contentShape="circle" shadow={shadowFloat}>
+                <Image systemName="list.bullet" font="headline" fontWeight="semibold" foregroundStyle="label" />
+              </ZStack>
+            </Button>
+          ) : null}
+        </HStack>
+      </VStack>
 
       {/* 4. 章节切换中精致毛玻璃胶囊提示 */}
       {switchingEpisode || switchHint ? (
@@ -3149,6 +3022,8 @@ export function NovelImmersiveReaderView(props: NovelImmersiveReaderViewProps) {
               translation={translation}
               currentChunkId={currentChunkIdRef.current}
               currentPage={currentPage}
+              markerPage={displayedMarkerPage}
+              onPageJump={handlePageChange}
               onJump={handleOutlineSearchJump}
               onReturn={handleReturnToPrevious}
               canReturn={canReturnToPrevious}
