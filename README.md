@@ -145,10 +145,8 @@
 
 这个分支的发布包由仓库内可直接编辑的 [`Pix-Scripting/`](Pix-Scripting/) 源码构建，不需要修改 `.scripting` 压缩包。小说翻译的主要修改点是 [`src/store/novelTranslation.ts`](Pix-Scripting/src/store/novelTranslation.ts)（任务和缓存）、[`src/api/aiService.ts`](Pix-Scripting/src/api/aiService.ts)（模型提示词）、[`src/api/aiAdapters/translationThinking.ts`](Pix-Scripting/src/api/aiAdapters/translationThinking.ts)（各模型关闭思考参数）、[`src/ui/NovelReader.tsx`](Pix-Scripting/src/ui/NovelReader.tsx)（原位显示）、[`src/ui/NovelTranslationStatus.tsx`](Pix-Scripting/src/ui/NovelTranslationStatus.tsx)（进度与重试）、[`src/ui/NovelDetail.tsx`](Pix-Scripting/src/ui/NovelDetail.tsx)（单篇入口）和 [`src/ui/seriesView.tsx`](Pix-Scripting/src/ui/seriesView.tsx)（系列入口）。直接在这些文件里改即可。
 
-在仓库根目录运行 `npm ci && npm test` 可执行翻译链路回归测试；运行 `bash scripts/build-release.sh` 会检查版本号一致性并重建 `Release/Pix-Scripting.scripting`。构建只需要 `zip`、`unzip` 和 `node`；完成后将源码与发布包一起提交到对应发布分支（本次为 `feature/pixivreader-port`）。`bash scripts/verify-release-package.sh` 会逐字节核对发布包与工作树 `Pix-Scripting/`、并校验包内版本与更新地址。当前版本 `1.8.38.1` 表示基于上游 `1.8.38` 的第 1 个移植小版本（功能分支）；下次发布同步修改 [`script.json`](Pix-Scripting/script.json) 的 `version` 和 [`src/config.ts`](Pix-Scripting/src/config.ts) 的回退版本，再重新构建。此分支的 `remoteResource.url` 指向分支发布包，不会误更新到上游 `main`。
+推送到 `feature/pixivreader-port` 后，GitHub Actions 会测试、打包并发布该次推送的最新提交。版本以该提交已合入的上游版本为基础，追加一个递增的尾号。例如，上游 `1.8.38` 已发布过 `1.8.38.1`，下一次就是 `1.8.38.2`；合入新的上游版本后，尾号从 `.1` 开始。快速连续推送时，尚未开始发布的旧提交可以由较新的推送取代。
 
----
+自动化会同步版本、安装包与校验文件，提交到发布分支，并创建 `v<版本>-pixivreader` 标签和 GitHub Release。发布提交由 GitHub Actions 写回分支，下次修改前请先拉取该分支。发布失败可在 Actions 中重跑，已推送的构建会复用原标签。
 
-### 📄 开源许可
-
-[MIT License](LICENSE)
+在仓库根目录运行 `npm ci && npm test` 可执行桌面回归。运行 `bash scripts/build-release.sh --target-branch feature/pixivreader-port` 可在本地重建安装包。构建需要 `zip`、`unzip` 和 `node`，并校验包内版本、更新地址及源码一致性。

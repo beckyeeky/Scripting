@@ -1,0 +1,31 @@
+name: Publish PixivReader
+
+on:
+  push:
+    branches: [feature/pixivreader-port]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pixivreader-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'beckyeeky/Scripting' && github.ref == 'refs/heads/feature/pixivreader-port'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Test, package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-pixivreader.sh "$GITHUB_SHA"
