@@ -876,3 +876,36 @@ test("竖排 HTML 内嵌脚本可被 vm.Script 解析，且 updateNovelImage 转
   assert.match(container.innerHTML, /Au&#39;&lt;&amp;or/)
   assert.doesNotMatch(container.innerHTML, /Tit<"le/)
 })
+
+test("小说助手从第二页打开时仍请求全文总结，且不显示页码选择", async () => {
+  const runtime = createHookRuntime()
+  const requests = []
+  const sheet = loadTsModule("Pix-Scripting/src/ui/aiSheet/NovelAISheet.tsx", {
+    scripting: { ...runtime.hooks, ...hostViewStubs(["Button", "HStack", "ScrollView", "Spacer", "Text", "TextField", "VStack"]) },
+    "./AISheetScaffold": { AISheetScaffold: "AISheetScaffold" },
+    "../components/glass": { appGlass: () => ({}) },
+    "../../api/aiService": {
+      cleanHtmlCaption: () => "",
+      getNovelPageText: () => assert.fail("总结不应按页取正文"),
+      streamSummarizeNovel: async (text) => {
+        requests.push(text)
+        return "总结"
+      },
+    },
+    "./throttle": { createThrottledUpdater: update => ({ cancel() {}, flush: update }) },
+    "./types": { PRESET_CONTINUE_PROMPTS: [] },
+    "../../platform/haptics": { triggerHaptic() {} },
+  })
+  const fullText = "开场[newpage]转折[newpage]结尾"
+  const props = { novel: { id: 1 }, fullText, totalPages: 3, mode: "summary", isPresented: true }
+  const tree = runtime.mount(sheet.NovelAISheet, { ...props, currentPage: 2 })
+  assert.equal(tree.props.title, "全文总结")
+  assert.equal(findNodes(tree, "Button").length, 0)
+  runtime.runEffects()
+  await Promise.resolve()
+  assert.deepEqual(requests, [fullText])
+  runtime.mount(sheet.NovelAISheet, { ...props, currentPage: 3 })
+  runtime.runEffects()
+  await Promise.resolve()
+  assert.deepEqual(requests, [fullText], "翻页后不应再次总结同一篇作品")
+})

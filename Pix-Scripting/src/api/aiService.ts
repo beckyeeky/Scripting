@@ -786,60 +786,74 @@ export function getNovelPageText(rawText: string, page: number): string {
   return pages[index] || ""
 }
 
-/**
- * 结构化总结小说（大纲、角色、看点与避雷，或多页小说中单页剧情提炼）
- */
+/** 逐段处理长文，合并成整篇小说的结构化总结。 */
 export async function streamSummarizeNovel(
   rawText: string,
-  options: StreamTranslateOptions & { pageInfo?: { current: number; total: number } }
+  options: StreamTranslateOptions
 ): Promise<string> {
-  const cleaned = cleanNovelTextForAI(rawText)
-  if (!cleaned) return ""
-  if (options.signal?.aborted) return ""
-  if (!isAIAvailable()) {
-    throw new Error(getAIUnavailableErrorMessage())
+  const cleaned = cleanNovelTextForAI(rawText.replace(/\[newpage\]/gi, "\n\n"))
+  if (!cleaned || options.signal?.aborted) return ""
+  if (!isAIAvailable()) throw new Error(getAIUnavailableErrorMessage())
+
+  const summarizePart = async (content: string, source: string): Promise<string> => {
+    const result = (await executeUniversalAI({
+      systemPrompt: `按原有顺序压缩${source}，用约 400 字中文保留事件、角色关系、伏笔及结局。只依据材料，不补写情节，直接输出摘要。`,
+      messages: [{ role: "user", content }],
+      options: { onChunk: () => {}, signal: options.signal },
+    })).trim()
+    if (!result && !options.signal?.aborted) {
+      throw new Error("有一段未生成摘要，请重试全文总结。")
+    }
+    // 限制中间摘要的长度，保证下一轮汇总请求有界。
+    return result.slice(0, 1200)
   }
 
-  const isSinglePageOfMulti = Boolean(options.pageInfo && options.pageInfo.total > 1)
-
-  let sampleText = cleaned
+  let source = cleaned
+  let sourceLabel = "小说全文"
   if (cleaned.length > 15000) {
-    const head = cleaned.slice(0, 6000)
-    const mid = cleaned.slice(Math.floor(cleaned.length / 2) - 2500, Math.floor(cleaned.length / 2) + 2500)
-    const tail = cleaned.slice(-4000)
-    sampleText = `${head}\n\n[...中间情节略...]\n\n${mid}\n\n[...后文情节略...]\n\n${tail}`
+    const parts = splitNovelChunks(cleaned, 12000)
+    let notes: string[] = []
+    for (const part of parts) {
+      if (options.signal?.aborted) return ""
+      notes.push(await summarizePart(part, "小说正文片段"))
+      if (options.signal?.aborted) return ""
+      options.onProgress?.({
+        chunkIndex: notes.length,
+        totalChunks: parts.length,
+        percent: Math.round(100 * notes.length / parts.length),
+      })
+    }
+
+    const batchSize = 8
+    while (notes.length > batchSize) {
+      const compressed: string[] = []
+      for (let start = 0; start < notes.length; start += batchSize) {
+        if (options.signal?.aborted) return ""
+        compressed.push(await summarizePart(notes.slice(start, start + batchSize).join("\n\n"), "小说分段摘要"))
+      }
+      notes = compressed
+    }
+    source = notes.join("\n\n")
+    sourceLabel = "按原文顺序整理的全文分段摘要"
   }
+  if (options.signal?.aborted) return ""
 
-  const systemPrompt = isSinglePageOfMulti
-    ? "你是一位资深轻小说总编。请阅读提供的Pixiv小说当前页面内容，为读者生成一份清晰、精炼、结构化的中文本页剧情提炼与重点总结。\n" +
-      "输出格式请严格遵循以下 Markdown 结构：\n\n" +
-      "### 📌 本页核心剧情脉络\n(简练概括本页发生的关键事件与冲突发展)\n\n" +
-      "### 👥 本页出场人物与互动\n- **角色名**：本页的关键行为或心理变化\n\n" +
-      "### 💡 本页看点与关键信息\n- (提炼出本页的重要看点、伏笔或亮点台词)\n\n" +
-      "注意：直接输出Markdown内容，精炼生动，不要添加额外的问候语。"
-    : "你是一位资深轻小说总编。请阅读提供的Pixiv小说内容，为读者生成一份清晰、专业、结构化的中文导读与速读总结。\n" +
-      "输出格式请严格遵循以下 Markdown 结构：\n\n" +
-      "### 📌 核心剧情大纲\n(用200-300字简练概括主线起因、发展与核心冲突/结局)\n\n" +
-      "### 👥 登场角色与关系\n- **角色名**：身份背景及与主角的关系\n\n" +
-      "### 🏷️ 风格标签与看点\n- (提炼出3-5个核心看点，如：纯爱发糖 / 胃痛胃药 / IF线展开 / 战斗爽快)\n\n" +
-      "### ⚠️ 阅读提示与预警\n- (如有虐心、致郁、雷点或特殊癖好请明确标注，若无则注明「全年龄温馨向/无明显雷点」)\n\n" +
-      "注意：直接输出Markdown内容，语言生动精练，不要添加额外的问候语。"
+  const systemPrompt =
+    "你是一位资深轻小说总编。请阅读提供的Pixiv小说内容，为读者生成一份清晰、专业、结构化的中文导读与速读总结。\n" +
+    "输出格式请严格遵循以下 Markdown 结构：\n\n" +
+    "### 📌 核心剧情大纲\n(用200-300字简练概括主线起因、发展与核心冲突/结局)\n\n" +
+    "### 👥 登场角色与关系\n- **角色名**：身份背景及与主角的关系\n\n" +
+    "### 🏷️ 风格标签与看点\n- (提炼出3-5个核心看点，如：纯爱发糖 / 胃痛胃药 / IF线展开 / 战斗爽快)\n\n" +
+    "### ⚠️ 阅读提示与预警\n- (如有虐心、致郁、雷点或特殊癖好请明确标注，若无则注明「全年龄温馨向/无明显雷点」)\n\n" +
+    "注意：直接输出Markdown内容，语言生动精练，不要添加额外的问候语。"
 
-  return executeUniversalAI({
+  const summary = await executeUniversalAI({
     systemPrompt,
-    messages: [
-      {
-        role: "user",
-        content: isSinglePageOfMulti
-          ? `请为以下小说第 ${options.pageInfo!.current}/${options.pageInfo!.total} 页内容生成提炼总结：\n\n${sampleText}`
-          : `请为以下小说生成导读总结：\n\n${sampleText}`,
-      },
-    ],
-    options: {
-      onChunk: options.onChunk,
-      signal: options.signal,
-    },
+    messages: [{ role: "user", content: `请根据以下${sourceLabel}生成整篇小说的导读总结：\n\n${source}` }],
+    options: { onChunk: options.onChunk, signal: options.signal },
   })
+  if (!summary.trim() && !options.signal?.aborted) throw new Error("未生成全文总结，请重试。")
+  return summary
 }
 
 /**

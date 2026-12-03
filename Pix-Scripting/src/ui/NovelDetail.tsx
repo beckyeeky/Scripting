@@ -1889,7 +1889,7 @@ export function NovelDetailView(props: { novelID: number }) {
                       />
                     )}
                     <Button
-                      title="总结小说"
+                      title="总结全文"
                       systemImage="doc.text.magnifyingglass"
                       action={() => {
                         setAIMode("summary")
@@ -2216,6 +2216,7 @@ export function NovelDetailView(props: { novelID: number }) {
         sheet={{
           content: (
             <NovelAISheet
+              key={current.id}
               novel={current}
               fullText={text}
               currentPage={currentPage}

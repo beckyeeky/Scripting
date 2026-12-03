@@ -1074,3 +1074,63 @@ test("buildNovelTranslationPatchScript 用 innerHTML 保留章节标题行内格
   vm.runInNewContext(toTranslated, { window: winPlain, document: domPlain.doc, requestAnimationFrame() {} })
   assert.equal(domPlain.titleEl.textContent, "[b:第一章]")
 })
+
+function novelSummaryHarness(executeUniversalAI) {
+  const file = "Pix-Scripting/src/api/aiService.ts"
+  return loadExportedFunction(file, "streamSummarizeNovel", {
+    cleanNovelTextForAI: loadExportedFunction(file, "cleanNovelTextForAI"),
+    splitNovelChunks: loadExportedFunction(file, "splitNovelChunks"),
+    isAIAvailable: () => true,
+    executeUniversalAI,
+  })
+}
+
+test("短篇总结在同一请求中包含所有页", async () => {
+  const prompts = []
+  const summarize = novelSummaryHarness(async ({ messages }) => {
+    prompts.push(messages[0].content)
+    return "全文总结"
+  })
+  assert.equal(await summarize("开场[newpage]转折[newpage]结尾", { onChunk() {} }), "全文总结")
+  assert.deepEqual(prompts, ["请根据以下小说全文生成整篇小说的导读总结：\n\n开场\n\n转折\n\n结尾"])
+})
+
+test("超长小说逐段处理全部正文，并按原序汇总", async () => {
+  const pages = Array.from({ length: 11 }, (_, index) => `第${index + 1}段独有事件` + "正文".repeat(5500))
+  const parts = []
+  const finalStreams = []
+  const progress = []
+  const summarize = novelSummaryHarness(async ({ systemPrompt, messages, options }) => {
+    const input = messages[0].content
+    if (systemPrompt.includes("小说正文片段")) {
+      parts.push(input)
+      return `摘要${parts.length}号`
+    }
+    if (systemPrompt.includes("小说分段摘要")) return input
+    assert.match(input, /摘要1号[\s\S]*摘要5号[\s\S]*摘要11号/)
+    options.onChunk("最终总结")
+    return "最终总结"
+  })
+  assert.equal(await summarize(pages.join("[newpage]"), {
+    onChunk: (text) => finalStreams.push(text),
+    onProgress: ({ chunkIndex, totalChunks }) => progress.push([chunkIndex, totalChunks]),
+  }), "最终总结")
+  assert.deepEqual(parts, pages)
+  assert.deepEqual(progress.at(-1), [11, 11])
+  assert.deepEqual(finalStreams, ["最终总结"])
+})
+
+test("取消全文总结后不会继续处理下一段或发起汇总", async () => {
+  const signal = { aborted: false }
+  let calls = 0
+  const summarize = novelSummaryHarness(async () => {
+    calls += 1
+    return "分段摘要"
+  })
+  assert.equal(await summarize("正文".repeat(16000), {
+    signal,
+    onChunk() { assert.fail("取消后不应更新结果") },
+    onProgress() { signal.aborted = true },
+  }), "")
+  assert.equal(calls, 1)
+})

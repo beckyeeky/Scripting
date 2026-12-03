@@ -1,22 +1,15 @@
 import { AISheetScaffold, OriginalCaptionCollapsible } from "./AISheetScaffold"
 import {
   Button,
-  Divider,
-  Group,
   HStack,
-  Image,
-  NavigationStack,
-  ProgressView,
   ScrollView,
   Spacer,
   Text,
   TextField,
   useEffect,
-  useMemo,
   useRef,
   useState,
   VStack,
-  type VirtualNode,
 } from "scripting"
 import { appGlass } from "../components/glass"
 import type { PixivNovel, PixivNovelDetail } from "../../types"
@@ -24,20 +17,19 @@ import {
   cleanHtmlCaption,
   cleanNovelTextForAI,
   getNovelPageText,
-  isAIAvailable,
   streamContinueNovel,
   streamSummarizeNovel,
   streamTranslateText,
 } from "../../api/aiService"
-import { ErrorView } from "../components"
 import { createThrottledUpdater } from "./throttle"
 import { PRESET_CONTINUE_PROMPTS, type NovelAIMode } from "./types"
 import { triggerHaptic } from "../../platform/haptics"
 
-interface NovelPageCache {
-  summaryText?: string
-  continueText?: string
-  error?: string | null
+interface NovelAIResult {
+  source: string
+  text: string
+  error: string | null
+  complete: boolean
 }
 
 export function NovelAISheet(props: {
@@ -67,11 +59,7 @@ export function NovelAISheet(props: {
   const [progressInfo, setProgressInfo] = useState<string | null>(null)
   const [showOriginalCaption, setShowOriginalCaption] = useState(false)
 
-  const [pageCaches, setPageCaches] = useState<Record<number, NovelPageCache>>({})
-  const [captionCache, setCaptionCache] = useState<{ resultText: string; error: string | null }>({
-    resultText: "",
-    error: null,
-  })
+  const [results, setResults] = useState<Record<string, NovelAIResult>>({})
 
   const [continueInstruction, setContinueInstruction] = useState("")
 
@@ -93,35 +81,29 @@ export function NovelAISheet(props: {
     }
   }, [isPresented, currentPage])
 
-  const currentPageCache = pageCaches[selectedPage] || {}
-
-  function getCurrentResultText(): string {
-    switch (mode) {
-      case "caption":
-        return captionCache.resultText
-      case "summary":
-        return currentPageCache.summaryText || ""
-      case "continue":
-        return currentPageCache.continueText || ""
-      default:
-        return ""
-    }
-  }
-
-  function getCurrentError(): string | null {
-    if (mode === "caption") return captionCache.error
-    return currentPageCache.error || null
-  }
-
-  const currentResultText = getCurrentResultText()
-  const currentError = getCurrentError()
-
-  const targetRawText =
-    isMultiPage && (mode === "summary" || mode === "continue")
+  const taskSource = mode === "caption"
+    ? rawCaption
+    : mode === "continue" && isMultiPage
       ? getNovelPageText(fullText, selectedPage)
       : fullText
+  const taskKey = mode === "continue" ? `${mode}:${selectedPage}` : mode
+  const cached = results[taskKey]
+  const currentResult = cached?.source === taskSource ? cached : undefined
 
-  const cleanedText = cleanNovelTextForAI(targetRawText)
+  function updateResult(patch: Partial<NovelAIResult>) {
+    setResults((previous) => {
+      const stored = previous[taskKey]
+      return {
+        ...previous,
+        [taskKey]: {
+          ...(stored?.source === taskSource
+            ? stored
+            : { source: taskSource, text: "", error: null, complete: false }),
+          ...patch,
+        },
+      }
+    })
+  }
 
   function handleStop() {
     activeTaskTokenRef.current.triggerAbort?.()
@@ -136,17 +118,7 @@ export function NovelAISheet(props: {
   async function execute(forceRetry = false) {
     if (!isPresented) return
 
-    if (!forceRetry) {
-      if (mode === "caption" && captionCache.resultText) {
-        return
-      }
-      if (mode === "summary" && currentPageCache.summaryText) {
-        return
-      }
-      if (mode === "continue" && currentPageCache.continueText) {
-        return
-      }
-    }
+    if (!forceRetry && currentResult?.complete) return
 
     handleStop()
 
@@ -171,129 +143,49 @@ export function NovelAISheet(props: {
     setLoading(true)
     setProgressInfo(null)
 
-    // 清空当前模式的旧数据
-    if (mode === "caption") {
-      setCaptionCache({ resultText: "", error: null })
-    } else {
-      const field = mode === "summary" ? "summaryText" : "continueText"
-      setPageCaches((prev) => ({
-        ...prev,
-        [selectedPage]: {
-          ...prev[selectedPage],
-          [field]: "",
-          error: null,
-        },
-      }))
-    }
+    updateResult({ text: "", error: null, complete: false })
 
-    // 引入流式节流器（约 15fps，避免海量 token 推送阻塞 UI 线程）
+    const isActive = () => activeTaskTokenRef.current.id === taskToken.id && !taskToken.aborted
     const throttler = createThrottledUpdater((text) => {
-      if (activeTaskTokenRef.current.id !== taskToken.id || taskToken.aborted) return
-      if (mode === "caption") {
-        setCaptionCache((prev) => ({ ...prev, resultText: text, error: null }))
-      } else {
-        const field = mode === "summary" ? "summaryText" : "continueText"
-        setPageCaches((prev) => ({
-          ...prev,
-          [selectedPage]: {
-            ...prev[selectedPage],
-            [field]: text,
-            error: null,
-          },
-        }))
-      }
+      if (isActive()) updateResult({ text })
     }, 65)
     activeThrottlerRef.current = throttler
 
     try {
+      const onChunk = (text: string) => {
+        if (isActive()) throttler.push(text)
+      }
+      setStreaming(true)
+      let finalResult: string
       if (mode === "caption") {
-        if (!rawCaption) {
-          if (activeTaskTokenRef.current.id === taskToken.id && !taskToken.aborted) {
-            setCaptionCache({ resultText: "该小说作者未填写简介。", error: null })
-            setLoading(false)
-          }
-          return
-        }
-        setStreaming(true)
-        const finalResult = await streamTranslateText(rawCaption, {
-          onChunk: (text: string) => {
-            if (activeTaskTokenRef.current.id === taskToken.id && !taskToken.aborted) {
-              throttler.push(text)
-            }
-          },
-          signal: taskToken,
-        })
-        if (activeTaskTokenRef.current.id === taskToken.id && !taskToken.aborted) {
-          throttler.flush(finalResult)
-          triggerHaptic(0.8, 0.8)
-        }
+        finalResult = rawCaption
+          ? await streamTranslateText(rawCaption, { onChunk, signal: taskToken })
+          : "该小说作者未填写简介。"
       } else if (mode === "summary") {
-        if (!cleanedText) {
-          if (activeTaskTokenRef.current.id === taskToken.id && !taskToken.aborted) {
-            const msg = isMultiPage ? "当前页小说正文为空。" : "未获取到小说正文文本。"
-            setPageCaches((prev) => ({
-              ...prev,
-              [selectedPage]: { ...prev[selectedPage], summaryText: msg, error: null },
-            }))
-            setLoading(false)
-          }
-          return
-        }
-        setStreaming(true)
-        const finalResult = await streamSummarizeNovel(cleanedText, {
-          onChunk: (text: string) => {
-            if (activeTaskTokenRef.current.id === taskToken.id && !taskToken.aborted) {
-              throttler.push(text)
+        finalResult = await streamSummarizeNovel(taskSource, {
+          onChunk,
+          onProgress: ({ chunkIndex, totalChunks }) => {
+            if (isActive()) {
+              setProgressInfo(chunkIndex === totalChunks ? "正在汇总全文" : `已处理 ${chunkIndex} / ${totalChunks} 段`)
             }
           },
           signal: taskToken,
-          pageInfo: isMultiPage ? { current: selectedPage, total: totalPages } : undefined,
-        })
-        if (activeTaskTokenRef.current.id === taskToken.id && !taskToken.aborted) {
-          throttler.flush(finalResult)
-          triggerHaptic(0.8, 0.8)
-        }
-      } else if (mode === "continue") {
-        if (!cleanedText) {
-          if (activeTaskTokenRef.current.id === taskToken.id && !taskToken.aborted) {
-            setPageCaches((prev) => ({
-              ...prev,
-              [selectedPage]: { ...prev[selectedPage], continueText: "未获取到小说正文文本。", error: null },
-            }))
-            setLoading(false)
-          }
-          return
-        }
-        setStreaming(true)
-        const finalResult = await streamContinueNovel(cleanedText, continueInstruction, {
-          onChunk: (text: string) => {
-            if (activeTaskTokenRef.current.id === taskToken.id && !taskToken.aborted) {
-              throttler.push(text)
-            }
-          },
-          signal: taskToken,
-        })
-        if (activeTaskTokenRef.current.id === taskToken.id && !taskToken.aborted) {
-          throttler.flush(finalResult)
-          triggerHaptic(0.8, 0.8)
-        }
+        }) || "未获取到小说正文文本。"
+      } else {
+        const cleanedText = cleanNovelTextForAI(taskSource)
+        finalResult = cleanedText
+          ? await streamContinueNovel(cleanedText, continueInstruction, { onChunk, signal: taskToken })
+          : "未获取到小说正文文本。"
+      }
+
+      if (isActive()) {
+        throttler.flush(finalResult)
+        updateResult({ complete: true })
+        triggerHaptic(0.8, 0.8)
       }
     } catch (e: any) {
       throttler.cancel()
-      if (activeTaskTokenRef.current.id === taskToken.id && !taskToken.aborted) {
-        const errorMsg = e?.message || "AI 请求发生异常"
-        if (mode === "caption") {
-          setCaptionCache((prev) => ({ ...prev, error: errorMsg }))
-        } else {
-          setPageCaches((prev) => ({
-            ...prev,
-            [selectedPage]: {
-              ...prev[selectedPage],
-              error: errorMsg,
-            },
-          }))
-        }
-      }
+      if (isActive()) updateResult({ error: e?.message || "AI 请求发生异常" })
     } finally {
       if (activeTaskTokenRef.current.id === taskToken.id) {
         setLoading(false)
@@ -304,36 +196,19 @@ export function NovelAISheet(props: {
   }
 
   useEffect(() => {
-    return () => {
-      handleStop()
+    if (isPresented && (mode === "caption" || mode === "summary")) {
+      void execute()
     }
-  }, [])
-
-  useEffect(() => {
-    // 切换小说作品时重置全部缓存
-    setPageCaches({})
-    setCaptionCache({ resultText: "", error: null })
-  }, [novel.id])
-
-  useEffect(() => {
-    if (isPresented) {
-      // 简介和总结在未缓存时自动开始触发；正文翻译只在阅读器内进行。
-      if (mode === "caption" || mode === "summary") {
-        void execute(false)
-      }
-    } else {
-      handleStop()
-    }
-  }, [isPresented, mode, selectedPage])
+    return handleStop
+  }, [isPresented, mode, taskKey, taskSource])
 
   return (
     <AISheetScaffold
-      title=""
-      subtitle={undefined}
+      title={mode === "summary" ? "全文总结" : ""}
       loading={loading}
       streaming={streaming}
-      error={currentError}
-      resultText={currentResultText}
+      error={currentResult?.error ?? null}
+      resultText={currentResult?.text ?? ""}
       progressInfo={progressInfo}
       useMarkdown={true}
       onDismiss={() => {
@@ -353,7 +228,7 @@ export function NovelAISheet(props: {
       )}
 
       {/* 2. 多页小说的轻量分页胶囊切换栏 */}
-      {isMultiPage && mode !== "caption" && (
+      {isMultiPage && mode === "continue" && (
         <HStack
           padding={{ horizontal: 12, vertical: 8 }}
           glassEffect={appGlass("capsule")}
