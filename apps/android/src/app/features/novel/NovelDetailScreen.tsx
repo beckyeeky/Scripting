@@ -225,7 +225,7 @@ export function NovelDetailScreen({
     viewer?.coverUrl || (detail ? novelThumbUrlOf(detail) : null) || null
 
   const openReader = useCallback(
-    (override?: { initialPage?: number; initialChunkId?: string | null }) => {
+    (override?: { initialTranslation?: "full" | "overview"; initialPage?: number; initialChunkId?: string | null }) => {
       if (!novelText) {
         overlay.showToast(textLoading ? "正在加载正文，请稍候…" : "正文暂不可用", "info")
         return
@@ -243,6 +243,7 @@ export function NovelDetailScreen({
         author: exportMeta.author,
         tags: exportMeta.tags,
         isR18: exportMeta.isR18,
+        initialTranslation: override?.initialTranslation,
         initialPage: override?.initialPage,
         initialChunkId: override?.initialChunkId,
         seriesId: detail?.series?.id ?? null,
@@ -582,6 +583,13 @@ export function NovelDetailScreen({
             onPress={() => openReader()}
             style={styles.readCta}
           />
+
+          <View style={styles.quickRow}>
+            <ActionButton title="翻译全文（含标题）" variant="secondary" disabled={!novelText}
+              onPress={() => openReader({ initialTranslation: "full" })} style={styles.flex} />
+            <ActionButton title="译名、简介与梗概" variant="secondary" disabled={!novelText}
+              onPress={() => openReader({ initialTranslation: "overview" })} style={styles.flex} />
+          </View>
 
           {/* Quick Actions */}
           <View style={styles.quickRow}>

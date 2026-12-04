@@ -52,6 +52,7 @@ export type Route =
       tags?: string[]
       isR18?: boolean
       initialPage?: number
+      initialTranslation?: "full" | "overview"
       initialChunkId?: string | null
       seriesId?: number | null
       seriesTitle?: string | null

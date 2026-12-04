@@ -39,6 +39,8 @@
 
 ### 小说翻译与原位显示
 
+Android 详情页通过阅读路由传递一次性的全文或梗概操作，阅读工具栏也能直接启动同一翻译会话。梗概操作只生成译名、简介与剧情摘要，全文操作可复用这些缓存后继续生成术语表和正文译文。应用返回前台时，会话恢复原操作范围。
+
 `NovelDetail/NovelImmersiveReader/seriesView → useNovelTranslation → NovelReader.parseNovelToChunks → store/novelTranslation → api/aiService → 自定义 AI 协议适配器或 Scripting 原生助手`。
 
 - 保留正文块 ID、章节与结构标记；会话先生成译名/简介/摘要，再整理术语，最后最多两个正文请求并发。

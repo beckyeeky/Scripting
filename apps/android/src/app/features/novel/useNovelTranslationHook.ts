@@ -30,6 +30,7 @@ export interface UseNovelTranslationResult {
   providerNotice: string
   alignmentWarnings: string[]
   start: () => Promise<void>
+  startOverview: () => Promise<void>
   pause: () => void
   retryPending: () => Promise<void>
   retryBlock: (blockId: string) => Promise<void>
@@ -58,7 +59,7 @@ export function useNovelTranslationHook(
   const blocks = useMemo(() => extractTranslatableBlocks(params.chunks), [params.chunks])
 
   useEffect(() => {
-    if (!params.novelId || !params.text || blocks.length === 0) {
+    if (!params.novelId || !params.text) {
       sessionRef.current = null
       setSnapshot(null)
       return
@@ -159,6 +160,7 @@ export function useNovelTranslationHook(
     providerNotice,
     alignmentWarnings,
     start,
+    startOverview: async () => { await sessionRef.current?.startOverview() },
     pause,
     retryPending,
     retryBlock,

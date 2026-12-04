@@ -1074,3 +1074,36 @@ test("buildNovelTranslationPatchScript 用 innerHTML 保留章节标题行内格
   vm.runInNewContext(toTranslated, { window: winPlain, document: domPlain.doc, requestAnimationFrame() {} })
   assert.equal(domPlain.titleEl.textContent, "[b:第一章]")
 })
+
+test("仅看译名和梗概跳过术语与正文，全文翻译复用已有摘要", async () => {
+  const f = createStoreFixture()
+  const session = f.module.getNovelTranslationSession({ novelId: 21, seriesId: 99,
+    title: "标题", caption: "简介", text: "Alice", blocks: [{ id: "a", text: "Alice" }] })
+  await Promise.all([session.startOverview(), session.startOverview()])
+  await session.startOverview()
+  const snap = session.getSnapshot()
+  assert.equal(snap.translatedTitle, "译：标题")
+  assert.equal(snap.translatedCaption, "译：简介")
+  assert.equal(snap.summaryStatus, "ready")
+  assert.equal(snap.mode, "original")
+  assert.equal(snap.glossaryStatus, "pending")
+  assert.equal(f.getCalls(), 0)
+  await session.start()
+  assert.equal(f.getSummaryCalls(), 1)
+  assert.equal(session.getSnapshot().done, 1)
+})
+
+test("切回前台仅恢复被中断的梗概任务", async () => {
+  const f = createStoreFixture()
+  const session = f.module.getNovelTranslationSession({ novelId: 23, title: "标题",
+    caption: "", text: "Alice", blocks: [{ id: "a", text: "Alice" }] })
+  const initial = session.startOverview()
+  f.module.pauseAllNovelTranslations()
+  f.module.resumeMinimizedNovelTranslations()
+  await initial
+  await new Promise((resolve) => {
+    session.subscribe((snap) => { if (!snap.running) resolve() })
+  })
+  assert.equal(session.getSnapshot().summaryStatus, "ready")
+  assert.equal(f.getCalls(), 0)
+})

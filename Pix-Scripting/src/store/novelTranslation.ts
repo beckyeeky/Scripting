@@ -183,6 +183,7 @@ export class NovelTranslationSession {
   private snapshot: NovelTranslationSnapshot
   private listeners = new Set<(snapshot: NovelTranslationSnapshot) => void>()
   private controllers = new Set<AbortController>()
+  private lastScope: "full" | "overview" = "full"
   private runId = 0
   private persistent: boolean
 
@@ -410,6 +411,19 @@ export class NovelTranslationSession {
   }
 
   async start(onlyIds?: string[], forceSplit = false): Promise<void> {
+    return this.runTranslation("full", onlyIds, forceSplit)
+  }
+
+  resumeAfterMinimize(): Promise<void> {
+    return this.lastScope === "overview" ? this.startOverview() : this.start()
+  }
+
+  async startOverview(): Promise<void> {
+    if (this.snapshot.summaryStatus === "ready") return
+    return this.runTranslation("overview", [], false)
+  }
+
+  private async runTranslation(scope: "full" | "overview", onlyIds?: string[], forceSplit = false): Promise<void> {
     if (this.snapshot.running) return
     if (!isAIAvailable()) {
       this.snapshot = { ...this.snapshot, message: "请先在设置中配置智能助手" }
@@ -422,6 +436,7 @@ export class NovelTranslationSession {
     const needsContext = this.snapshot.summaryStatus !== "ready" ||
       this.snapshot.glossaryStatus === "pending" || this.snapshot.glossaryStatus === "error"
     if (targets.length === 0 && !needsContext) return
+    this.lastScope = scope
     const run = ++this.runId
     this.snapshot = { ...this.snapshot, running: true, message: undefined }
     this.publish()
@@ -430,7 +445,7 @@ export class NovelTranslationSession {
       this.controllers.add(contextController)
       let context: { summary?: string; glossary?: string }
       try {
-        context = await this.getContext(contextController.signal)
+        context = await this.getContext(contextController.signal, scope)
       } finally {
         this.controllers.delete(contextController)
       }
@@ -535,7 +550,7 @@ export class NovelTranslationSession {
 
   async retry(blockId: string): Promise<void> { await this.start([blockId], true) }
 
-  private async getContext(signal: { aborted: boolean; addEventListener?: any; removeEventListener?: any }): Promise<{ summary?: string; glossary?: string }> {
+  private async getContext(signal: { aborted: boolean; addEventListener?: any; removeEventListener?: any }, scope: "full" | "overview"): Promise<{ summary?: string; glossary?: string }> {
     const needsGlossary = this.input.text.length >= 500 || Boolean(this.input.seriesId)
     const seriesKey = this.input.seriesId ? `${this.uid}:${this.model}:${this.input.seriesId}` : ""
     const seriesFile = this.input.seriesId && this.persistent
@@ -567,6 +582,7 @@ export class NovelTranslationSession {
         this.publish()
       }
     }
+    if (scope === "overview") return { summary: this.stored.summary }
     if (needsGlossary && !this.stored.glossaryLocked &&
       !this.stored.glossary && !this.stored.glossarySkipped && !signal.aborted) {
       this.snapshot = { ...this.snapshot, phase: "glossary", glossaryStatus: "running", glossaryError: undefined }
@@ -656,7 +672,7 @@ export function pauseAllNovelTranslations(): void {
 }
 
 export function resumeMinimizedNovelTranslations(): void {
-  for (const session of resumeAfterMinimize) void session.start()
+  for (const session of resumeAfterMinimize) void session.resumeAfterMinimize()
   resumeAfterMinimize.clear()
 }
 

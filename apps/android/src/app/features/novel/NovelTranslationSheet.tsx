@@ -14,6 +14,7 @@ import {
 } from "./useNovelTranslationHook"
 
 export interface NovelTranslationSheetProps extends UseNovelTranslationParams {
+  overviewOnly?: boolean
   onOpenCustomAISettings: () => void
   onClose: () => void
 }
@@ -25,6 +26,7 @@ export function NovelTranslationSheet({
   text,
   chunks,
   seriesId,
+  overviewOnly = false,
   onOpenCustomAISettings,
   onClose,
 }: NovelTranslationSheetProps) {
@@ -76,6 +78,38 @@ export function NovelTranslationSheet({
             : snap && snap.done > 0
               ? `已完成 ${snap.done}/${snap.total} 段`
               : "尚未开始翻译"
+
+  if (overviewOnly) {
+    return (
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: effectiveBottomInset(insets) + 20 }]}>
+        {snap?.summaryStatus === "ready" ? (
+          <>
+            <Text selectable style={[styles.cardTitle, { color: colors.text }]}>{snap.translatedTitle}</Text>
+            {snap.translatedCaption ? (
+              <Text selectable style={[styles.cardBody, { color: colors.textSecondary }]}>{snap.translatedCaption}</Text>
+            ) : null}
+            <Text style={[styles.label, { color: colors.textSecondary }]}>剧情梗概</Text>
+            <Text selectable style={[styles.cardBody, { color: colors.text }]}>{snap.summary}</Text>
+          </>
+        ) : (
+          <>
+            <Text style={[styles.cardBody, { color: colors.text }]}>
+              {snap?.running ? "正在生成译名、简介与梗概…" : snap?.summaryError || snap?.message || "尚未生成梗概"}
+            </Text>
+            {!snap?.running && (
+              <ActionButton
+                title={translation.aiAvailable ? "生成译名与梗概" : "配置智能助手"}
+                onPress={() => {
+                  if (translation.aiAvailable) void translation.startOverview()
+                  else { onClose(); onOpenCustomAISettings() }
+                }}
+              />
+            )}
+          </>
+        )}
+      </ScrollView>
+    )
+  }
 
   return (
     <ScrollView

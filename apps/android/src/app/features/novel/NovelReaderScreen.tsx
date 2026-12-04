@@ -993,12 +993,13 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
     })
   }, [handleThemeChange, overlay, readerTheme])
 
-  const openTranslation = useCallback(() => {
+  const openTranslation = useCallback((overviewOnly = false) => {
     overlay.presentSheet({
-      title: "AI 翻译",
+      title: overviewOnly ? "译名、简介与梗概" : "AI 翻译",
       fullHeight: true,
       render: (close) => (
         <NovelTranslationSheet
+          overviewOnly={overviewOnly}
           novelId={props.novelId}
           title={props.title}
           caption={props.caption}
@@ -1011,6 +1012,25 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
       ),
     })
   }, [chunks, nav, overlay, props.caption, props.novelId, props.seriesId, props.text, props.title])
+
+  const runQuickTranslation = (action: "full" | "overview") => {
+    if (action === "overview") {
+      void translation.startOverview()
+      openTranslation(true)
+    } else if (!translation.snapshot || !translation.aiAvailable || translation.snapshot.running) {
+      openTranslation()
+    } else {
+      void translation.start()
+    }
+  }
+
+  const initialTranslationHandled = useRef(false)
+  useEffect(() => {
+    if (!props.initialTranslation || initialTranslationHandled.current) return
+    if (translation.snapshot?.novelId !== props.novelId) return
+    initialTranslationHandled.current = true
+    runQuickTranslation(props.initialTranslation)
+  })
 
   const openAISheet = useCallback(() => {
     overlay.presentSheet({
@@ -1257,6 +1277,25 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
               ) : null}
 
               <View style={styles.hudRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  style={styles.quickTranslation}
+                  onPress={() => runQuickTranslation("full")}
+                >
+                  <Text style={{ color: accent }}>
+                    {translation.snapshot?.running ? "查看翻译进度" : "翻译全文（含标题）"}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  style={styles.quickTranslation}
+                  onPress={() => runQuickTranslation("overview")}
+                >
+                  <Text style={{ color: accent }}>译名、简介与梗概</Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.hudRow}>
                 <HudButton
                   icon="☰"
                   label="目录"
@@ -1273,7 +1312,7 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
                   icon="译"
                   label={translationBadge}
                   color={translation.snapshot?.mode === "translated" ? accent : colors.text}
-                  onPress={openTranslation}
+                  onPress={() => openTranslation()}
                 />
                 <HudButton
                   icon="Aa"
@@ -1397,6 +1436,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
     fontSize: 12,
   },
+  quickTranslation: { flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center" },
   hudRow: {
     flexDirection: "row",
     alignItems: "center",
