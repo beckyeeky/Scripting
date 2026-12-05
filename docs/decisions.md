@@ -113,3 +113,7 @@
 - 原因：功能开发分支与最终发布分支不同，原校验只接受「当前分支 == URL 分支」，会阻止在开发分支上完成打包与逐字节校验。
 - 影响：`remoteResource.url` 在 v1.7.13.5 指向 `feature/pixivreader-port`；发布流程须显式传入目标分支。
 - 依据：`scripts/build-release.sh`、`scripts/verify-release-package.sh`。
+
+## D015：小说详情优先展示概览（2026-12-05，已实现）
+
+为便于阅读前查看简介、选择原文或译文，概览提供阅读与翻译入口。普通正文阅读器延迟至用户开始阅读或跳页时挂载，概览滚动不更新阅读进度。入口回归见 `tests/pixivreader-novel-render.test.cjs`。

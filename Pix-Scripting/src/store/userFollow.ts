@@ -12,11 +12,52 @@ export type UserFollowListener = (
 ) => void
 
 const listeners = new Set<UserFollowListener>()
+const listenersByUserID = new Map<number, Set<UserFollowListener>>()
 const followedUserCache = new Map<number, UserFollowState>()
 
 export function onUserFollowChanged(listener: UserFollowListener): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
+}
+
+export function onUserFollowChangedFor(
+  userID: number,
+  listener: UserFollowListener
+): () => void {
+  let bucket = listenersByUserID.get(userID)
+  if (!bucket) {
+    bucket = new Set()
+    listenersByUserID.set(userID, bucket)
+  }
+  bucket.add(listener)
+  return () => {
+    const current = listenersByUserID.get(userID)
+    if (!current) return
+    current.delete(listener)
+    if (current.size === 0) {
+      listenersByUserID.delete(userID)
+    }
+  }
+}
+
+function dispatchUserFollow(
+  userID: number,
+  followed: boolean,
+  nextRestrict: FollowRestrict | undefined
+): void {
+  const scoped = listenersByUserID.get(userID)
+  if (scoped) {
+    for (const listener of scoped) {
+      try {
+        listener(userID, followed, nextRestrict)
+      } catch {}
+    }
+  }
+  for (const listener of listeners) {
+    try {
+      listener(userID, followed, nextRestrict)
+    } catch {}
+  }
 }
 
 export function notifyUserFollowChanged(
@@ -31,11 +72,7 @@ export function notifyUserFollowChanged(
     restrict: nextRestrict,
   }
   followedUserCache.set(userID, nextState)
-  for (const listener of listeners) {
-    try {
-      listener(userID, followed, nextRestrict)
-    } catch {}
-  }
+  dispatchUserFollow(userID, followed, nextRestrict)
 }
 
 export function isUserFollowed(userID: number): boolean | undefined {
@@ -64,11 +101,7 @@ export function recordUserFollowed(
   if (!followedUserCache.has(userID)) {
     const nextRestrict = followed ? (restrict ?? "public") : undefined
     followedUserCache.set(userID, { followed, restrict: nextRestrict })
-    for (const listener of listeners) {
-      try {
-        listener(userID, followed, nextRestrict)
-      } catch {}
-    }
+    dispatchUserFollow(userID, followed, nextRestrict)
   }
 }
 

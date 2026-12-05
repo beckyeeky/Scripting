@@ -370,7 +370,7 @@ function mountNovelDetail(options = {}) {
     },
     "./components": {
       ...hostViewStubs([
-        "AvatarImage", "BookmarkDetailSheet", "ErrorView", "ExpandableIntroduction", "LoadingView",
+        "AvatarImage", "BookmarkDetailSheet", "CachedImage", "ErrorView", "ExpandableIntroduction", "LoadingView",
         "LoadMoreTrigger", "NovelCard", "RelatedSection", "RelatedUsersSheet", "TagChip",
       ]),
       formatDate: () => "",
@@ -669,33 +669,51 @@ test("小说详情：网络失败回退离线书库后可重渲染，离线系�
   assert.doesNotThrow(() => harness.runtime.render())
 })
 
-test("小说详情正文独立，作品信息按钮打开翻译详情所在面板", async () => {
-  const snapshot = { mode: "translated", translatedTitle: "译文标题", translatedCaption: "译文简介" }
+test("小说详情默认先展示标题、简介、翻译卡片与阅读入口，点击开始阅读后再挂载正文", async () => {
+  const snapshot = { mode: "translated", translatedTitle: "译文标题", translatedCaption: "译文简介", done: 0, total: 3, running: false }
   const harness = mountNovelDetail({
     failNetwork: true,
     offline: { novelId: 1, title: "原文标题", seriesId: 10, episodeNumber: 2 },
-    translation: { session: {}, snapshot },
+    translation: { session: { start() {}, pause() {}, setMode() {} }, snapshot },
   })
   harness.mount({ novelID: 1 })
   harness.runtime.runEffects()
   await new Promise((resolve) => setTimeout(resolve, 0))
   await new Promise((resolve) => setTimeout(resolve, 0))
+
+  const renderContent = () => {
+    const scroll = findNodes(harness.runtime.render(), "ScrollViewReader")[0]
+    const renderScroll = [scroll.props.children].flat().find((child) => typeof child === "function")
+    return renderScroll({ scrollTo() {} })
+  }
+
+  // 1. 进入小说详情默认处于概览页：显示标题、简介、翻译面板，不提前挂载正文引擎
+  const overview = renderContent()
+  assert.equal(findNodes(overview, "NovelReaderView").length, 0)
+  assert.equal(findNodes(overview, "NovelTranslationStatus").length, 1)
+  assert.ok(findNodes(overview, "Text").some((n) => JSON.stringify(n.props.children).includes("译文标题")))
+  assert.ok(findNodes(overview, "ExpandableIntroduction").some((n) => n.props.text === "译文简介"))
+
+  // 2. 作品信息按钮仍可打开 NovelInfoSheet
   const tree = harness.runtime.render()
   const infoButton = findNodes(tree, "Button").find((node) =>
     findNodes(node, "Image").some((icon) => icon.props.systemName === "text.book.closed"))
   assert.ok(infoButton)
   infoButton.props.action()
-  const scroll = findNodes(harness.runtime.render(), "ScrollViewReader")[0]
-  const renderScroll = [scroll.props.children].flat().find((child) => typeof child === "function")
-  const content = renderScroll({ scrollTo() {} })
-  assert.ok(findNodes(content, "NovelReaderView").length)
-  assert.equal(findNodes(content, "NovelTranslationStatus").length, 0)
-  const panel = findNodes(content, "VStack").map((node) => node.props.sheet).find((sheet) =>
+  const afterInfo = renderContent()
+  const panel = findNodes(afterInfo, "VStack").map((node) => node.props.sheet).find((sheet) =>
     sheet?.content?.type === "NovelInfoSheet")
   assert.equal(panel.isPresented, true)
   assert.equal(panel.content.props.displayedTitle, "译文标题")
   assert.equal(panel.content.props.displayedCaption, "译文简介")
   assert.equal(panel.content.props.translationStatus.props.snapshot, snapshot)
+
+  // 3. 点击「开始阅读」后切入正文阅读态并挂载 NovelReaderView
+  const startReadBtn = findNodes(afterInfo, "Button").find((node) => node.props.title === "开始阅读")
+  assert.ok(startReadBtn, "概览页应具备明显的开始阅读入口")
+  startReadBtn.props.action()
+  const reading = renderContent()
+  assert.ok(findNodes(reading, "NovelReaderView").length > 0)
 })
 
 test("小说竖排：NovelReaderView 进入竖向引擎并透传续读锚点与控制器通道", async () => {

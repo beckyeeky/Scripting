@@ -44,11 +44,55 @@ export interface IllustAmbientResult {
   dark: IntensityPaletteMap<IllustAmbientPalette>
 }
 
-// 内存缓存：URL -> UserAmbientResult
+const MAX_PALETTE_CACHE_ENTRIES = 200
+const COLOR_SAMPLE_MAX_SIDE = 160
+
+// 内存缓存（有界 LRU）：URL -> UserAmbientResult
 const paletteCache = new Map<string, UserAmbientResult>()
 
-// 内存缓存：URL -> IllustAmbientResult
+// 内存缓存（有界 LRU）：URL -> IllustAmbientResult
 const illustPaletteCache = new Map<string, IllustAmbientResult>()
+
+function getLruCache<T>(cache: Map<string, T>, key: string): T | undefined {
+  const value = cache.get(key)
+  if (value !== undefined) {
+    cache.delete(key)
+    cache.set(key, value)
+  }
+  return value
+}
+
+function setLruCache<T>(cache: Map<string, T>, key: string, value: T): void {
+  if (cache.has(key)) {
+    cache.delete(key)
+  } else if (cache.size >= MAX_PALETTE_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, value)
+}
+
+/**
+ * 在主色与区域均值提取前将高分辨率位图降至 <= 160px 缩略图，
+ * 把 croppedTo / averageColor / dominantColors 的像素扫描量压缩两个数量级。
+ */
+function prepareColorSamplingImage(uiImage: UIImage): UIImage {
+  const maxSide = Math.max(uiImage.width || 0, uiImage.height || 0)
+  if (maxSide <= COLOR_SAMPLE_MAX_SIDE) return uiImage
+  if (typeof (uiImage as any).preparingThumbnail !== "function") return uiImage
+  try {
+    const scale = COLOR_SAMPLE_MAX_SIDE / maxSide
+    const width = Math.max(2, Math.round(uiImage.width * scale))
+    const height = Math.max(2, Math.round(uiImage.height * scale))
+    const thumb = (uiImage as any).preparingThumbnail({ width, height })
+    if (thumb && thumb.width > 0 && thumb.height > 0) {
+      return thumb
+    }
+  } catch {
+    // 缩略图生成失败时安全回退原图
+  }
+  return uiImage
+}
 
 // 按完整 URL 合并在途任务，用户背景与插画取色各自独立。
 const userPaletteInFlight = new Map<string, Promise<UserAmbientResult | null>>()
@@ -196,21 +240,29 @@ function processUserAmbientPaletteFromImage(
   url?: string
 ): UserAmbientResult | null {
   if (!uiImage || uiImage.width <= 0 || uiImage.height <= 0) return null
+  const sampleImage = prepareColorSamplingImage(uiImage)
+  let globalAvgCache: any = undefined
+  const getGlobalAvg = () => {
+    if (globalAvgCache === undefined) {
+      globalAvgCache = sampleImage.averageColor() ?? null
+    }
+    return globalAvgCache
+  }
 
   // 1. 底边 20% 区域采样（无缝承接背景图底部）
-  const cropH = Math.max(2, Math.round(uiImage.height * 0.2))
-  const cropY = Math.max(0, uiImage.height - cropH)
-  const bottomCrop = uiImage.croppedTo({
+  const cropH = Math.max(2, Math.round(sampleImage.height * 0.2))
+  const cropY = Math.max(0, sampleImage.height - cropH)
+  const bottomCrop = sampleImage.croppedTo({
     x: 0,
     y: cropY,
-    width: uiImage.width,
+    width: sampleImage.width,
     height: cropH,
   })
-  const bottomAvg = bottomCrop?.averageColor() ?? uiImage.averageColor()
+  const bottomAvg = bottomCrop?.averageColor() ?? getGlobalAvg()
 
   // 2. 全局主色采样：在主色列表中优先选取鲜活度适中的颜色
-  const dominants = uiImage.dominantColors(6)
-  let bestDominant = uiImage.averageColor()
+  const dominants = sampleImage.dominantColors(6)
+  let bestDominant = dominants && dominants.length > 0 ? null : getGlobalAvg()
   if (dominants && dominants.length > 0) {
     let maxScore = -1
     for (const d of dominants) {
@@ -239,19 +291,19 @@ function processUserAmbientPaletteFromImage(
   )
 
   if (url) {
-    paletteCache.set(url, result)
+    setLruCache(paletteCache, url, result)
   }
   return result
 }
 
 /**
- * 同步尝试从已缓存到本地的图片提取氛围色
+ * 同步尝试从已缓存到本地的图片提取氛围色（会解码图片，禁止在渲染路径调用）
  */
 export function extractUserAmbientPaletteSync(
   url: string | null | undefined
 ): UserAmbientResult | null {
   if (!url) return null
-  const cached = paletteCache.get(url)
+  const cached = getLruCache(paletteCache, url)
   if (cached) return cached
 
   try {
@@ -269,7 +321,8 @@ export function extractUserAmbientPaletteSync(
 }
 
 /**
- * 同步尝试从内存缓存中获取已计算的氛围色盘（未缓存时自动同步尝试从本地文件解析）
+ * 渲染路径只读内存中已算好的用户背景氛围色盘。
+ * 未命中返回 null，不在这里同步解码；由 extractUserAmbientPalette 异步补全。
  */
 export function getCachedUserAmbientPalette(
   url: string | null | undefined,
@@ -277,10 +330,7 @@ export function getCachedUserAmbientPalette(
   intensity: AmbientIntensity = "medium"
 ): UserAmbientPalette | null {
   if (!url) return null
-  let cached = paletteCache.get(url)
-  if (!cached) {
-    cached = extractUserAmbientPaletteSync(url) ?? undefined
-  }
+  const cached = getLruCache(paletteCache, url)
   if (!cached) return null
   const modeObj = isDark ? cached.dark : cached.light
   return modeObj[intensity] ?? modeObj.medium
@@ -293,7 +343,7 @@ export async function extractUserAmbientPalette(
   url: string | null | undefined
 ): Promise<UserAmbientResult | null> {
   if (!url) return null
-  const cached = paletteCache.get(url)
+  const cached = getLruCache(paletteCache, url)
   if (cached) return cached
   const inFlight = userPaletteInFlight.get(url)
   if (inFlight) return inFlight
@@ -610,22 +660,30 @@ function buildIllustPalette(
 
 function processIllustPaletteFromImage(uiImage: UIImage, url?: string): IllustAmbientResult | null {
   if (!uiImage || uiImage.width <= 0 || uiImage.height <= 0) return null
+  const sampleImage = prepareColorSamplingImage(uiImage)
+  let globalAvgCache: any = undefined
+  const getGlobalAvg = () => {
+    if (globalAvgCache === undefined) {
+      globalAvgCache = sampleImage.averageColor() ?? null
+    }
+    return globalAvgCache
+  }
 
   // 1. 顶部 30% 区域采样（经典/探索共用）
-  const cropH = Math.max(2, Math.round(uiImage.height * 0.3))
-  const topCrop = uiImage.croppedTo({
+  const cropH = Math.max(2, Math.round(sampleImage.height * 0.3))
+  const topCrop = sampleImage.croppedTo({
     x: 0,
     y: 0,
-    width: uiImage.width,
+    width: sampleImage.width,
     height: cropH,
   })
-  const topAvg = topCrop?.averageColor() ?? uiImage.averageColor()
+  const topAvg = topCrop?.averageColor() ?? getGlobalAvg()
 
   // 2. 空间局部角标峰值活力采样（极致算法：21% 黄金微窗口精准捕捉边缘与角部高光）
-  const cornerW = Math.max(2, Math.round(uiImage.width * 0.21))
-  const cornerH = Math.max(2, Math.round(uiImage.height * 0.21))
+  const cornerW = Math.max(2, Math.round(sampleImage.width * 0.21))
+  const cornerH = Math.max(2, Math.round(sampleImage.height * 0.21))
 
-  const topLeftCrop = uiImage.croppedTo({
+  const topLeftCrop = sampleImage.croppedTo({
     x: 0,
     y: 0,
     width: cornerW,
@@ -633,26 +691,26 @@ function processIllustPaletteFromImage(uiImage: UIImage, url?: string): IllustAm
   })
   const topLeftColor = extractPeakVibrantColor(topLeftCrop, topAvg)
 
-  const topRightCrop = uiImage.croppedTo({
-    x: Math.max(0, uiImage.width - cornerW),
+  const topRightCrop = sampleImage.croppedTo({
+    x: Math.max(0, sampleImage.width - cornerW),
     y: 0,
     width: cornerW,
     height: cornerH,
   })
   const topRightColor = extractPeakVibrantColor(topRightCrop, topAvg)
 
-  const bottomH = Math.max(2, Math.round(uiImage.height * 0.15))
-  const bottomCrop = uiImage.croppedTo({
+  const bottomH = Math.max(2, Math.round(sampleImage.height * 0.15))
+  const bottomCrop = sampleImage.croppedTo({
     x: 0,
-    y: Math.max(0, uiImage.height - bottomH),
-    width: uiImage.width,
+    y: Math.max(0, sampleImage.height - bottomH),
+    width: sampleImage.width,
     height: bottomH,
   })
-  const bottomAvg = bottomCrop?.averageColor() ?? uiImage.averageColor()
+  const bottomAvg = bottomCrop?.averageColor() ?? getGlobalAvg()
 
   // 3. 全局多主色采样：在主色列表中优先选取鲜活度适中的颜色
-  const dominants = uiImage.dominantColors(8)
-  let bestDominant = uiImage.averageColor()
+  const dominants = sampleImage.dominantColors(8)
+  let bestDominant = dominants && dominants.length > 0 ? null : getGlobalAvg()
   let secondDominant: any = null
   if (dominants && dominants.length > 0) {
     let maxScore = -1
@@ -765,7 +823,7 @@ function processIllustPaletteFromImage(uiImage: UIImage, url?: string): IllustAm
     )
   )
   if (url) {
-    illustPaletteCache.set(url, result)
+    setLruCache(illustPaletteCache, url, result)
   }
   return result
 }
@@ -777,7 +835,7 @@ export function extractIllustAmbientPaletteSync(
   url: string | null | undefined
 ): IllustAmbientResult | null {
   if (!url) return null
-  const cached = illustPaletteCache.get(url)
+  const cached = getLruCache(illustPaletteCache, url)
   if (cached) return cached
 
   try {
@@ -804,7 +862,7 @@ export function getCachedIllustAmbientPalette(
   intensity: AmbientIntensity = "medium"
 ): IllustAmbientPalette | null {
   if (!url) return null
-  const cached = illustPaletteCache.get(url)
+  const cached = getLruCache(illustPaletteCache, url)
   if (!cached) return null
   const modeObj = isDark ? cached.dark : cached.light
   return modeObj[intensity] ?? modeObj.medium
@@ -817,7 +875,7 @@ export async function extractIllustAmbientPalette(
   url: string | null | undefined
 ): Promise<IllustAmbientResult | null> {
   if (!url) return null
-  const cached = illustPaletteCache.get(url)
+  const cached = getLruCache(illustPaletteCache, url)
   if (cached) return cached
   const inFlight = illustPaletteInFlight.get(url)
   if (inFlight) return inFlight

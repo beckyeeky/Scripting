@@ -31,6 +31,7 @@ import {
   cachedFilePath,
   cardThumbUrlOf,
   imageUrlOf,
+  measureImageAspectRatio,
   pageThumbUrlOf,
   prefetch,
   resolveIllustUnderlayUrl,
@@ -253,27 +254,13 @@ export function useIllustDetailState(illustID: number): {
     }
     const underlay0 = resolveIllustUnderlayUrl(currentIllust, 0)
     if (underlay0) {
-      const cached = cachedFilePath(underlay0)
-      if (cached) {
-        try {
-          const img = UIImage.fromFile(cached)
-          if (img && img.width > 0 && img.height > 0) {
-            return img.width / img.height
-          }
-        } catch {}
-      }
+      const ratio = measureImageAspectRatio(cachedFilePath(underlay0))
+      if (ratio != null) return ratio
     }
     const thumb0 = pageThumbUrlOf(currentIllust, 0)
     if (thumb0) {
-      const cached = cachedFilePath(thumb0)
-      if (cached) {
-        try {
-          const img = UIImage.fromFile(cached)
-          if (img && img.width > 0 && img.height > 0) {
-            return img.width / img.height
-          }
-        } catch {}
-      }
+      const ratio = measureImageAspectRatio(cachedFilePath(thumb0))
+      if (ratio != null) return ratio
     }
     return 0.75
   }, [currentIllust?.id, currentIllust?.width, currentIllust?.height])

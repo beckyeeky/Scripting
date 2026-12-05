@@ -1,4 +1,5 @@
 import { downloadBinary } from "../api/client"
+import { sniffImageDimensions } from "../downloader/downloadHelper"
 import { getDetailImageQuality, getFeedImageQuality, getHeroImageQuality, loadSettings } from "../store/settings"
 import { getCachedIllust } from "../store/illustCache"
 import { loadKindEntries, type IllustrationHistoryEntry } from "../store/history"
@@ -39,6 +40,51 @@ const TRIM_SLICE_BUDGET_MS = 8
 // 动图缓存维护与静态清理解耦后的最小间隔（其内部另有 60 秒 reconcile 节流）。
 const UGOIRA_MAINTENANCE_MIN_INTERVAL_MS = 60_000
 const cacheChangeListeners = new Set<() => void>()
+const MAX_URL_META_CACHE = 2000
+const MAX_KNOWN_USABLE_PATHS = 4000
+const MAX_ASPECT_RATIO_CACHE = 500
+// 热路径内存索引：缓存 URL -> md5/扩展名、已验证存在的本地文件路径与图片物理宽高比，
+// 避免列表滚动/重渲染时重复跨桥计算 MD5、解析 URL 与同步 statSync/解码位图。
+const urlMetaCache = new Map<string, { key: string; ext: string }>()
+const knownUsablePaths = new Set<string>()
+const aspectRatioCache = new Map<string, number>()
+
+function rememberUsablePath(path: string): void {
+  if (knownUsablePaths.has(path)) return
+  if (knownUsablePaths.size >= MAX_KNOWN_USABLE_PATHS) {
+    const oldest = knownUsablePaths.values().next().value
+    if (oldest !== undefined) knownUsablePaths.delete(oldest)
+  }
+  knownUsablePaths.add(path)
+}
+
+function forgetUsablePath(path: string): void {
+  knownUsablePaths.delete(path)
+  aspectRatioCache.delete(path)
+}
+
+function getUrlMeta(url: string): { key: string; ext: string } {
+  const cached = urlMetaCache.get(url)
+  if (cached) return cached
+  const key = Crypto.md5(Data.fromRawString(url)!).toHexString()
+  let ext = "jpg"
+  try {
+    const pathname = new URL(url).pathname.toLowerCase()
+    const match = pathname.match(/\.(jpe?g|png|webp|gif|avif|zip|mp4)$/)
+    if (match) {
+      ext = match[1] === "jpeg" ? "jpg" : match[1]
+    }
+  } catch {
+    // ignore
+  }
+  const meta = { key, ext }
+  if (urlMetaCache.size >= MAX_URL_META_CACHE) {
+    const oldest = urlMetaCache.keys().next().value
+    if (oldest !== undefined) urlMetaCache.delete(oldest)
+  }
+  urlMetaCache.set(url, meta)
+  return meta
+}
 
 interface TrimCandidate {
   key: string
@@ -149,36 +195,69 @@ function saveMetaDeferred(meta: CacheMeta): void {
 }
 
 export function cacheKey(url: string): string {
-  return Crypto.md5(Data.fromRawString(url)!).toHexString()
-}
-
-// 从 URL 推断扩展名（Image 组件需要扩展名识别图片类型）
-function extensionOf(url: string): string {
-  try {
-    const path = new URL(url).pathname.toLowerCase()
-    const match = path.match(/\.(jpe?g|png|webp|gif|avif|zip|mp4)$/)
-    if (match) {
-      if (match[1] === "jpeg") return "jpg"
-      return match[1]
-    }
-  } catch {
-    // ignore
-  }
-  return "jpg"
+  return getUrlMeta(url).key
 }
 
 export function cacheFilePath(url: string): string {
-  return joinPath(ensureCacheDir(), `${cacheKey(url)}.${extensionOf(url)}`)
+  const { key, ext } = getUrlMeta(url)
+  return joinPath(ensureCacheDir(), `${key}.${ext}`)
 }
 
 function isUsableCacheFile(path: string): boolean {
+  if (knownUsablePaths.has(path)) return true
   if (!FileManager.existsSync(path)) return false
   try {
     const stat = FileManager.statSync(path)
-    return stat.size > 0
+    if (stat.size > 0) {
+      rememberUsablePath(path)
+      return true
+    }
+    return false
   } catch {
     return false
   }
+}
+
+/**
+ * 轻量读取本地图片的物理宽高比（width / height）：
+ * 优先复用内存缓存与二进制文件头嗅探，避免调用 UIImage.fromFile 整图解码引发内存峰值与主线程卡顿；
+ * 仅在冷门格式头部无法识别时回退至 UIImage.fromFile。
+ */
+export function measureImageAspectRatio(filePath: string | null | undefined): number | null {
+  if (!filePath) return null
+  const cached = aspectRatioCache.get(filePath)
+  if (cached !== undefined) return cached
+
+  let ratio: number | null = null
+  try {
+    const sniffed = sniffImageDimensions(filePath)
+    if (sniffed && sniffed.width > 0 && sniffed.height > 0) {
+      ratio = sniffed.width / sniffed.height
+    }
+  } catch {
+    // 头部嗅探失败时回退至 UIImage
+  }
+
+  if (ratio == null) {
+    try {
+      const image = UIImage.fromFile(filePath)
+      if (image && image.width > 0 && image.height > 0) {
+        ratio = image.width / image.height
+      }
+    } catch {
+      return null
+    }
+  }
+
+  if (ratio != null && Number.isFinite(ratio) && ratio > 0) {
+    if (aspectRatioCache.size >= MAX_ASPECT_RATIO_CACHE) {
+      const oldest = aspectRatioCache.keys().next().value
+      if (oldest !== undefined) aspectRatioCache.delete(oldest)
+    }
+    aspectRatioCache.set(filePath, ratio)
+    return ratio
+  }
+  return null
 }
 
 export function cachedFileExists(url: string): boolean {
@@ -251,7 +330,7 @@ export function getLatestCachedArtworkPath(): string | null {
 
       for (const url of candidateUrls) {
         const path = cachedFilePath(url)
-        if (path && isUsableCacheFile(path)) {
+        if (path) {
           candidates.push(path)
           break
         }
@@ -385,6 +464,7 @@ function runTrimSlice(): void {
       // 删除失败仍占用磁盘，不扣减账本；后续维护继续尝试。
       continue
     }
+    forgetUsablePath(item.path)
     delete meta[item.key]
     cachedTotalBytes -= entry.size || 0
     removed += 1
@@ -720,13 +800,15 @@ function requestImage(
           } catch {
             // ignore
           }
+          forgetUsablePath(path)
           return null
         }
+        // writeDataSafely 已校验临时文件 size > 0 并完成原子替换，直接登记可用路径省去二次 statSync。
+        rememberUsablePath(path)
         const meta = loadMeta()
         touch(meta, cacheKey(url), url, data.size, fileNameOf(path))
         saveMetaDeferred(meta)
-        // 当前下载项有效即可交给 Image.filePath 显示
-        return isUsableCacheFile(path) ? path : null
+        return path
       })()
         .then(resolve, reject)
         .finally(() => {
@@ -814,6 +896,8 @@ export function clearCache(): void {
   trimDoneCallbacks = []
   cachedMeta = null
   cachedTotalBytes = 0
+  knownUsablePaths.clear()
+  aspectRatioCache.clear()
   const dir = ensureCacheDir()
   try {
     if (FileManager.existsSync(dir)) {
@@ -1134,6 +1218,9 @@ export function seedIllustDetailFromCache(
         FileManager.copyFileSync(candPath, targetPath)
         const meta = loadMeta()
         const stat = FileManager.statSync(targetPath)
+        if (stat.size > 0) {
+          rememberUsablePath(targetPath)
+        }
         touch(meta, cacheKey(targetUrl), targetUrl, stat.size, fileNameOf(targetPath))
         saveMetaDeferred(meta)
         break

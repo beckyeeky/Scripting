@@ -9,12 +9,33 @@ export type IllustBookmarkListener = (
 ) => void
 
 const illustListeners = new Set<IllustBookmarkListener>()
+const illustListenersByID = new Map<number, Set<IllustBookmarkListener>>()
 const illustBookmarkCache = new Map<number, boolean>()
 
 export function onIllustBookmarkChanged(listener: IllustBookmarkListener): () => void {
   illustListeners.add(listener)
   return () => {
     illustListeners.delete(listener)
+  }
+}
+
+export function onIllustBookmarkChangedFor(
+  illustID: number,
+  listener: IllustBookmarkListener
+): () => void {
+  let bucket = illustListenersByID.get(illustID)
+  if (!bucket) {
+    bucket = new Set()
+    illustListenersByID.set(illustID, bucket)
+  }
+  bucket.add(listener)
+  return () => {
+    const current = illustListenersByID.get(illustID)
+    if (!current) return
+    current.delete(listener)
+    if (current.size === 0) {
+      illustListenersByID.delete(illustID)
+    }
   }
 }
 
@@ -32,6 +53,14 @@ export function notifyIllustBookmarkChanged(
     updateHistoryBookmark(illustID, bookmarked)
   } catch {}
 
+  const scoped = illustListenersByID.get(illustID)
+  if (scoped) {
+    for (const listener of scoped) {
+      try {
+        listener(illustID, bookmarked, restrict, tags)
+      } catch {}
+    }
+  }
   for (const listener of illustListeners) {
     try {
       listener(illustID, bookmarked, restrict, tags)
@@ -58,12 +87,33 @@ export type NovelBookmarkListener = (
 ) => void
 
 const novelListeners = new Set<NovelBookmarkListener>()
+const novelListenersByID = new Map<number, Set<NovelBookmarkListener>>()
 const novelBookmarkCache = new Map<number, boolean>()
 
 export function onNovelBookmarkChanged(listener: NovelBookmarkListener): () => void {
   novelListeners.add(listener)
   return () => {
     novelListeners.delete(listener)
+  }
+}
+
+export function onNovelBookmarkChangedFor(
+  novelID: number,
+  listener: NovelBookmarkListener
+): () => void {
+  let bucket = novelListenersByID.get(novelID)
+  if (!bucket) {
+    bucket = new Set()
+    novelListenersByID.set(novelID, bucket)
+  }
+  bucket.add(listener)
+  return () => {
+    const current = novelListenersByID.get(novelID)
+    if (!current) return
+    current.delete(listener)
+    if (current.size === 0) {
+      novelListenersByID.delete(novelID)
+    }
   }
 }
 
@@ -75,6 +125,14 @@ export function notifyNovelBookmarkChanged(
 ): void {
   if (typeof novelID === "number" && novelID > 0) {
     novelBookmarkCache.set(novelID, bookmarked)
+  }
+  const scoped = novelListenersByID.get(novelID)
+  if (scoped) {
+    for (const listener of scoped) {
+      try {
+        listener(novelID, bookmarked, restrict, tags)
+      } catch {}
+    }
   }
   for (const listener of novelListeners) {
     try {

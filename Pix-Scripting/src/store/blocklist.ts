@@ -153,8 +153,30 @@ export function onBlocklistChanged(fn: () => void): () => void {
   }
 }
 
+const blockedTagSetCache = new WeakMap<readonly string[], Set<string>>()
+const blockedUserIdSetCache = new WeakMap<readonly BlockedUser[], Set<number>>()
+
+function getBlockedTagSet(blockedTags: readonly string[]): Set<string> {
+  let set = blockedTagSetCache.get(blockedTags)
+  if (!set) {
+    set = new Set(blockedTags)
+    blockedTagSetCache.set(blockedTags, set)
+  }
+  return set
+}
+
+function getBlockedUserIdSet(blockedUsers: readonly BlockedUser[]): Set<number> {
+  let set = blockedUserIdSetCache.get(blockedUsers)
+  if (!set) {
+    set = new Set(blockedUsers.map((user) => user.id))
+    blockedUserIdSetCache.set(blockedUsers, set)
+  }
+  return set
+}
+
 export function isTagBlocked(tag: string, blockedTags = loadBlocklist().blockedTags): boolean {
-  return blockedTags.includes(tag)
+  if (blockedTags.length === 0) return false
+  return getBlockedTagSet(blockedTags).has(tag)
 }
 
 export function blockTag(tag: string): BlocklistData {
@@ -171,7 +193,8 @@ export function unblockTag(tag: string): BlocklistData {
 }
 
 export function isUserBlocked(userID: number, blockedUsers = loadBlocklist().blockedUsers): boolean {
-  return blockedUsers.some((user) => user.id === userID)
+  if (blockedUsers.length === 0) return false
+  return getBlockedUserIdSet(blockedUsers).has(userID)
 }
 
 export function blockUser(

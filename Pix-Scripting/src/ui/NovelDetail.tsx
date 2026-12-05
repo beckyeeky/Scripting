@@ -3,6 +3,7 @@ import {
   Device,
   Divider,
   DragGesture,
+  FlowLayout,
   Group,
   HStack,
   Image,
@@ -24,7 +25,7 @@ import {
   VirtualNode,
   type ScrollViewProxy,
 } from "scripting"
-import { appInteractiveGlass } from "./components/glass"
+import { appGlass, appInteractiveGlass, appThemeColor } from "./components/glass"
 import { shadowFloat } from "./components/shadow"
 import {
   addNovelBookmark,
@@ -92,9 +93,15 @@ import {
 import {
   AvatarImage,
   BookmarkDetailSheet,
+  CachedImage,
   ErrorView,
+  ExpandableIntroduction,
   LoadingView,
   RelatedUsersSheet,
+  TagChip,
+  formatDate,
+  formatNumber,
+  formatWordCount,
 } from "./components"
 import { SeriesEpisodePager } from "./SeriesEpisodePager"
 import { NovelReaderView, parseNovelToChunks } from "./NovelReader"
@@ -230,6 +237,9 @@ export function NovelDetailView(props: { novelID: number }) {
   const [showAISheet, setShowAISheet] = useState(false)
   const [showTypographySheet, setShowTypographySheet] = useState(false)
   const [showImmersiveReader, setShowImmersiveReader] = useState(false)
+  // 默认先进入包含标题、简介、翻译卡片与阅读入口的概览页，点击「开始阅读/继续阅读」后再挂载正文引擎，
+  // 既对齐 Android 版阅读入口流程，又避免打开详情瞬间立即挂载重型正文视图。
+  const [readingBody, setReadingBody] = useState(false)
   const [readerSettings, setReaderSettings] = useState<NovelReaderSettings>(() => loadNovelReaderSettings())
   const [aiMode, setAIMode] = useState<NovelAIMode>("caption")
   const [markerPage, setMarkerPage] = useNovelMarker(novelID, null)
@@ -275,6 +285,10 @@ export function NovelDetailView(props: { novelID: number }) {
   const readerSettingsRef = useLatest(readerSettings)
   const currentPageRef = useLatest(currentPage)
   const recordedIDRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    setReadingBody(false)
+  }, [novelID])
 
   useEffect(() => {
     const cached = getCachedNovel(novelID)
@@ -878,6 +892,7 @@ export function NovelDetailView(props: { novelID: number }) {
 
   const handlePageChange = useCallback((newPage: number) => {
     if (newPage < 1) return
+    setReadingBody(true)
     const continuous = readerSettingsRef.current.layoutDirection === "horizontal" &&
       readerSettingsRef.current.pageDisplayMode === "continuous"
     const target = continuous && newPage > 1 ? `page-${newPage}` : "novel-top-anchor"
@@ -1241,6 +1256,7 @@ export function NovelDetailView(props: { novelID: number }) {
   /** 保存本篇到离线书库（正文 + 元数据 + 图片完整性状态），并执行容量管理 */
   /** 目录 / 检索命中 → 跳转（页内阅读器：定位到块并记录锚点；竖向引擎同时高亮命中片段） */
   const handleOutlineSearchJump = useCallback((target: NovelJumpTarget) => {
+    setReadingBody(true)
     const previous = readerAnchorRef.current
     if (previous) {
       outlineReturnAnchorRef.current = previous
@@ -1687,6 +1703,7 @@ export function NovelDetailView(props: { novelID: number }) {
               threshold: 0.15,
               onChanged: (rawIds) => {
                 if (
+                  !readingBody ||
                   isUnmountingRef.current ||
                   isDisappearedRef.current ||
                   isLayoutResizingRef.current ||
@@ -2081,59 +2098,375 @@ export function NovelDetailView(props: { novelID: number }) {
             </Text>
           </HStack>
         ) : null}
-        {text ? (
-          <NovelReaderView
-            novelId={current.id}
-            text={text}
-            readingAnchor={readerAnchorRef.current ?? (initialProgress ? anchorFromProgress(initialProgress) : null)}
-            controllerSink={readerControllerRef}
-            translation={translation}
-            title={current.title}
-            markerPage={markerPage}
-            currentPage={currentPage}
-            textEmbeddedImages={textEmbeddedImages}
-            ambientEnabled={ambientEnabled}
-            ambientPalette={ambientPalette}
-            ambientAlgorithm={ambientAlgorithm}
-            onJumpToPage={handlePageChange}
-            onReady={handleReaderReady}
-            onProgressChange={(page, chunkId, detail) => {
-              if (page && page !== currentPageRef.current) {
-                setCurrentPage(page)
-              }
-              if (chunkId) {
-                lastRecordedChunkRef.current = chunkId
-                const index = chunkIndexOf(chunkId)
-                const sourceText = index >= 0
-                  ? (chunksForReader[index].type === "chapter"
-                      ? chunksForReader[index].title ?? ""
-                      : chunksForReader[index].text ?? "")
-                  : ""
-                // 段内偏移与文本锚点：正文或排版变化后仍能回到同一处
-                const anchor = anchorFromReaderMessage(
-                  { novelId: novelID, page, chunkId, offset: detail?.offset, quote: detail?.quote,
-                    chunkIndex: index >= 0 ? index : undefined },
-                  sourceText,
-                  detailContentVersionRef.current,
-                  novelID
-                )
-                if (anchor) {
-                  readerAnchorRef.current = anchor
-                  recordNovelProgress(novelID, page, chunkId, false, {
-                    contentVersion: anchor.contentVersion,
-                    offset: anchor.offset,
-                    quote: anchor.quote,
-                    chunkIndex: anchor.chunkIndex,
-                  })
-                }
-              }
-            }}
-          />
+        {!readingBody ? (
+          <VStack
+            key="novel-overview-card"
+            alignment="leading"
+            spacing={12}
+            padding={{ horizontal: 12, top: 8 }}
+            frame={{ maxWidth: "infinity" }}
+          >
+            {/* 顶部封面、标题、作者与核心统计卡片 */}
+            <VStack
+              alignment="leading"
+              spacing={10}
+              padding={14}
+              glassEffect={appGlass({ type: "rect", cornerRadius: 16 })}
+              frame={{ maxWidth: "infinity" }}
+            >
+              <HStack alignment="top" spacing={12} frame={{ maxWidth: "infinity" }}>
+                {coverUrl ? (
+                  <CachedImage
+                    url={coverUrl}
+                    aspectRatioValue={0.72}
+                    cornerRadius={10}
+                    contentMode="fill"
+                    frame={{ width: 88, height: 122 }}
+                  />
+                ) : null}
+                <VStack alignment="leading" spacing={6} frame={{ maxWidth: "infinity" }}>
+                  <Text font="title3" fontWeight="bold">
+                    {displayedTitle}
+                  </Text>
+                  {translatedMode && translation?.translatedTitle && translation.translatedTitle !== current.title ? (
+                    <Text font="caption" foregroundStyle="secondaryLabel" lineLimit={2}>
+                      {current.title}
+                    </Text>
+                  ) : null}
+                  {current.user?.id ? (
+                    <AppNavigationLink value={`user:${current.user.id}`}>
+                      <HStack spacing={6} alignment="center">
+                        <AvatarImage
+                          url={current.user.profile_image_urls?.medium ?? null}
+                          size={22}
+                        />
+                        <Text font="subheadline" foregroundStyle="secondaryLabel" lineLimit={1}>
+                          {current.user.name}
+                        </Text>
+                      </HStack>
+                    </AppNavigationLink>
+                  ) : null}
+                  {Boolean(resolvedSeriesID) ? (
+                    <Button
+                      buttonStyle="plain"
+                      action={() => {
+                        triggerHaptic("light")
+                        void requestPixivRoute(`novelSeries:${resolvedSeriesID}`)
+                      }}
+                    >
+                      <HStack
+                        spacing={5}
+                        alignment="center"
+                        padding={{ horizontal: 8, vertical: 4 }}
+                        background="secondarySystemFill"
+                        clipShape={{ type: "capsule", style: "continuous" }}
+                      >
+                        <Image systemName="books.vertical" font="caption2" foregroundStyle={appThemeColor("systemBlue")} />
+                        <Text font="caption" foregroundStyle={appThemeColor("systemBlue")} lineLimit={1}>
+                          {`${resolvedSeriesTitle || "查看系列"}${resolvedEpisodeNumber ? ` · 第 ${resolvedEpisodeNumber} 话` : ""}`}
+                        </Text>
+                      </HStack>
+                    </Button>
+                  ) : null}
+                </VStack>
+              </HStack>
+
+              <HStack spacing={10} alignment="center" frame={{ maxWidth: "infinity" }}>
+                {Boolean(current.text_length || text.length) ? (
+                  <HStack spacing={3}>
+                    <Image systemName="character.cursor.ibeam" font="caption" foregroundStyle="secondaryLabel" />
+                    <Text font="caption" foregroundStyle="secondaryLabel">
+                      {formatWordCount(current.text_length || text.length)}
+                    </Text>
+                  </HStack>
+                ) : null}
+                {Boolean(current.page_count && current.page_count > 1) ? (
+                  <Text font="caption" foregroundStyle="secondaryLabel">
+                    {`${current.page_count} 页`}
+                  </Text>
+                ) : null}
+                <HStack spacing={3}>
+                  <Image systemName="eye" font="caption" foregroundStyle="secondaryLabel" />
+                  <Text font="caption" foregroundStyle="secondaryLabel">
+                    {formatNumber(current.total_view)}
+                  </Text>
+                </HStack>
+                <HStack spacing={3}>
+                  <Image systemName="heart" font="caption" foregroundStyle="secondaryLabel" />
+                  <Text font="caption" foregroundStyle="secondaryLabel">
+                    {formatNumber(current.total_bookmarks)}
+                  </Text>
+                </HStack>
+                <Spacer />
+                {current.create_date ? (
+                  <Text font="caption" foregroundStyle="secondaryLabel">
+                    {formatDate(current.create_date)}
+                  </Text>
+                ) : null}
+              </HStack>
+
+              {/* 显著阅读与翻译快捷入口 */}
+              <HStack spacing={8} frame={{ maxWidth: "infinity" }}>
+                <Button
+                  title={
+                    lastRecordedChunkRef.current || currentPage > 1 || (markerPage != null && markerPage > 1)
+                      ? `继续阅读${currentPage > 1 ? ` · 第 ${currentPage} 页` : ""}`
+                      : "开始阅读"
+                  }
+                  systemImage="book.fill"
+                  buttonStyle="borderedProminent"
+                  disabled={!text}
+                  action={() => {
+                    triggerHaptic("light")
+                    setReadingBody(true)
+                  }}
+                />
+                {immersiveReaderEnabled || isSplitViewActive ? (
+                  <Button
+                    title="沉浸阅读"
+                    systemImage="arrow.up.left.and.arrow.down.right"
+                    buttonStyle="bordered"
+                    disabled={!text}
+                    action={() => {
+                      triggerHaptic("light")
+                      setShowImmersiveReader(true)
+                    }}
+                  />
+                ) : null}
+                {text && translationSession && translation ? (
+                  translation.running ? (
+                    <Button
+                      title="暂停翻译"
+                      systemImage="pause.fill"
+                      buttonStyle="bordered"
+                      action={() => {
+                        triggerHaptic("light")
+                        translationSession.pause()
+                      }}
+                    />
+                  ) : translation.done < translation.total ? (
+                    <Button
+                      title={translation.done > 0 ? "继续翻译" : "翻译小说"}
+                      systemImage="character.book.closed"
+                      buttonStyle="bordered"
+                      action={() => {
+                        triggerHaptic("light")
+                        translationSession.setMode("translated")
+                        void translationSession.start()
+                      }}
+                    />
+                  ) : (
+                    <Button
+                      title={translation.mode === "translated" ? "看原文" : "看译文"}
+                      systemImage="arrow.left.arrow.right"
+                      buttonStyle="bordered"
+                      action={() => {
+                        triggerHaptic("light")
+                        translationSession.setMode(translation.mode === "translated" ? "original" : "translated")
+                      }}
+                    />
+                  )
+                ) : null}
+              </HStack>
+            </VStack>
+
+            {/* 显著翻译状态、译名/摘要/术语与一键翻译面板 */}
+            {text && translationSession && translation ? (
+              <NovelTranslationStatus session={translationSession} snapshot={translation} />
+            ) : null}
+
+            {/* 简介卡片 */}
+            <VStack
+              alignment="leading"
+              spacing={8}
+              padding={14}
+              glassEffect={appGlass({ type: "rect", cornerRadius: 16 })}
+              frame={{ maxWidth: "infinity" }}
+            >
+              <HStack spacing={6} alignment="center" frame={{ maxWidth: "infinity" }}>
+                <Text font="subheadline" fontWeight="semibold" foregroundStyle="secondaryLabel">
+                  简介
+                </Text>
+                {translatedMode && translation?.translatedCaption ? (
+                  <Text
+                    font="caption2"
+                    foregroundStyle="tintColor"
+                    padding={{ horizontal: 6, vertical: 2 }}
+                    background="secondarySystemFill"
+                    clipShape={{ type: "capsule", style: "continuous" }}
+                  >
+                    已翻译
+                  </Text>
+                ) : null}
+                <Spacer />
+                {Boolean(cleanedCaption) ? (
+                  <Button
+                    title="AI 翻译简介"
+                    systemImage="sparkles"
+                    buttonStyle="plain"
+                    action={() => {
+                      triggerHaptic("light")
+                      setAIMode("caption")
+                      setShowAISheet(true)
+                    }}
+                  />
+                ) : null}
+              </HStack>
+              {displayedCaption ? (
+                <ExpandableIntroduction text={displayedCaption} />
+              ) : (
+                <Text font="footnote" foregroundStyle="secondaryLabel">
+                  （暂无简介）
+                </Text>
+              )}
+            </VStack>
+
+            {/* 标签与完整作品信息入口 */}
+            {Array.isArray(current.tags) && current.tags.length > 0 ? (
+              <FlowLayout spacing={6}>
+                {current.tags.map((tag) => (
+                  <TagChip
+                    key={tag.name}
+                    tag={tag}
+                    onTap={() => void requestPixivRoute(`tag:${tag.name}:novel`)}
+                  />
+                ))}
+              </FlowLayout>
+            ) : null}
+
+            {!text ? (
+              <VStack key="novel-text-empty" padding={{ horizontal: 4 }}>
+                <Text font="footnote" foregroundStyle="secondaryLabel">
+                  {textError ?? "（正文为空）"}
+                </Text>
+              </VStack>
+            ) : null}
+
+            <Button
+              buttonStyle="plain"
+              action={() => {
+                triggerHaptic("light")
+                setShowInfo(true)
+              }}
+            >
+              <HStack
+                spacing={6}
+                alignment="center"
+                padding={{ horizontal: 14, vertical: 10 }}
+                glassEffect={appGlass({ type: "rect", cornerRadius: 14 })}
+                frame={{ maxWidth: "infinity" }}
+              >
+                <Image systemName="text.book.closed" font="subheadline" foregroundStyle="secondaryLabel" />
+                <Text font="subheadline" foregroundStyle="secondaryLabel">
+                  查看完整作品信息、作者作品与相关推荐
+                </Text>
+                <Spacer />
+                <Image systemName="chevron.right" font="caption" foregroundStyle="tertiaryLabel" />
+              </HStack>
+            </Button>
+          </VStack>
         ) : (
-          <VStack key="novel-text-empty" padding={{ horizontal: 8 }}>
-            <Text font="footnote" foregroundStyle="secondaryLabel">
-              {textError ?? "（正文为空）"}
-            </Text>
+          <VStack key="novel-reader-body-section" alignment="leading" spacing={8} frame={{ maxWidth: "infinity" }}>
+            <HStack
+              spacing={8}
+              alignment="center"
+              padding={{ horizontal: 12, vertical: 6 }}
+              frame={{ maxWidth: "infinity" }}
+            >
+              <Button
+                title="返回简介与翻译"
+                systemImage="chevron.left"
+                buttonStyle="bordered"
+                action={() => {
+                  triggerHaptic("light")
+                  setReadingBody(false)
+                }}
+              />
+              <Spacer />
+              {translationSession && translation ? (
+                <Button
+                  title={
+                    translation.running
+                      ? `翻译中 ${translation.done}/${translation.total}`
+                      : translation.mode === "translated"
+                        ? "译文 · 切原文"
+                        : translation.done > 0
+                          ? "原文 · 切译文"
+                          : "翻译小说"
+                  }
+                  systemImage="character.book.closed"
+                  buttonStyle="bordered"
+                  action={() => {
+                    triggerHaptic("light")
+                    if (translation.running) {
+                      translationSession.pause()
+                    } else if (translation.mode === "translated") {
+                      translationSession.setMode("original")
+                    } else if (translation.done > 0) {
+                      translationSession.setMode("translated")
+                    } else {
+                      translationSession.setMode("translated")
+                      void translationSession.start()
+                    }
+                  }}
+                />
+              ) : null}
+            </HStack>
+            {text ? (
+              <NovelReaderView
+                novelId={current.id}
+                text={text}
+                readingAnchor={readerAnchorRef.current ?? (initialProgress ? anchorFromProgress(initialProgress) : null)}
+                controllerSink={readerControllerRef}
+                translation={translation}
+                title={current.title}
+                markerPage={markerPage}
+                currentPage={currentPage}
+                textEmbeddedImages={textEmbeddedImages}
+                ambientEnabled={ambientEnabled}
+                ambientPalette={ambientPalette}
+                ambientAlgorithm={ambientAlgorithm}
+                onJumpToPage={handlePageChange}
+                onReady={handleReaderReady}
+                onProgressChange={(page, chunkId, detail) => {
+                  if (page && page !== currentPageRef.current) {
+                    setCurrentPage(page)
+                  }
+                  if (chunkId) {
+                    lastRecordedChunkRef.current = chunkId
+                    const index = chunkIndexOf(chunkId)
+                    const sourceText = index >= 0
+                      ? (chunksForReader[index].type === "chapter"
+                          ? chunksForReader[index].title ?? ""
+                          : chunksForReader[index].text ?? "")
+                      : ""
+                    // 段内偏移与文本锚点：正文或排版变化后仍能回到同一处
+                    const anchor = anchorFromReaderMessage(
+                      { novelId: novelID, page, chunkId, offset: detail?.offset, quote: detail?.quote,
+                        chunkIndex: index >= 0 ? index : undefined },
+                      sourceText,
+                      detailContentVersionRef.current,
+                      novelID
+                    )
+                    if (anchor) {
+                      readerAnchorRef.current = anchor
+                      recordNovelProgress(novelID, page, chunkId, false, {
+                        contentVersion: anchor.contentVersion,
+                        offset: anchor.offset,
+                        quote: anchor.quote,
+                        chunkIndex: anchor.chunkIndex,
+                      })
+                    }
+                  }
+                }}
+              />
+            ) : (
+              <VStack key="novel-text-empty" padding={{ horizontal: 8 }}>
+                <Text font="footnote" foregroundStyle="secondaryLabel">
+                  {textError ?? "（正文为空）"}
+                </Text>
+              </VStack>
+            )}
           </VStack>
         )}
 

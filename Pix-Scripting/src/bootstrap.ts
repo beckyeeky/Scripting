@@ -14,6 +14,7 @@ import { pauseAllNovelTranslations } from "./store/novelTranslation"
 
 let stopSyncScheduler: (() => void) | null = null
 let widgetWarmupTimer: any = null
+let historyWarmupTimer: any = null
 
 export function seedIfRoute(route?: string | null) {
   if (!route) return
@@ -62,8 +63,14 @@ export function startBackgroundServices() {
     populateWidgetPool().catch(() => {})
   }, 3500)
 
-  // 静默预热历史记录内存缓存
-  warmupHistoryStore()
+  // 错峰预热历史记录内存缓存，避开冷启动首屏渲染与首图加载（按需读取仍会即时懒加载）
+  if (historyWarmupTimer != null) {
+    clearTimeout(historyWarmupTimer)
+  }
+  historyWarmupTimer = setTimeout(() => {
+    historyWarmupTimer = null
+    warmupHistoryStore()
+  }, 1200)
 
   // 启动低频 iCloud 同步调度器 (5s启动延迟 + 15分钟周期)
   if (!stopSyncScheduler) {
@@ -75,6 +82,10 @@ export function stopBackgroundServices() {
   if (widgetWarmupTimer != null) {
     clearTimeout(widgetWarmupTimer)
     widgetWarmupTimer = null
+  }
+  if (historyWarmupTimer != null) {
+    clearTimeout(historyWarmupTimer)
+    historyWarmupTimer = null
   }
   try {
     if (stopSyncScheduler) {

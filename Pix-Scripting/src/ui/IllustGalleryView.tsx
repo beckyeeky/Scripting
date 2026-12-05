@@ -23,6 +23,7 @@ import {
 import {
   cachedFilePath,
   imageUrlOf,
+  measureImageAspectRatio,
   loadImage,
   pageThumbUrlOf,
   prefetch,
@@ -260,12 +261,8 @@ function IllustGalleryPage(props: IllustGalleryPageProps) {
     }
     const checkPath = thumbPath ?? largePath ?? originalPath
     if (checkPath) {
-      try {
-        const img = UIImage.fromFile(checkPath)
-        if (img && img.width > 0 && img.height > 0) {
-          return img.width / img.height
-        }
-      } catch {}
+      const ratio = measureImageAspectRatio(checkPath)
+      if (ratio != null) return ratio
     }
     if (illust.width && illust.height && illust.width > 0 && illust.height > 0) {
       return illust.width / illust.height

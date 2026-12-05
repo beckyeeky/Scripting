@@ -123,10 +123,12 @@ export function IllustCard(props: {
   const [compactSetting, setCompactSetting] = useState(() => loadSettings().compactIllustCard)
 
   useEffect(() => {
+    if (compact !== undefined) return
     return onSettingsChanged(() => {
-      setCompactSetting(loadSettings().compactIllustCard)
+      const next = loadSettings().compactIllustCard
+      setCompactSetting((prev) => (prev === next ? prev : next))
     })
-  }, [])
+  }, [compact])
 
   const isCompact = compact ?? compactSetting
   const isFirstCard = hero || priority === 0 || Boolean(isSprint)

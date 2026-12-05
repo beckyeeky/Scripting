@@ -28,8 +28,8 @@ import {
   notifyNovelBookmarkChanged,
   notifyOpenBookmarkDetail,
   notifyWatchlistChanged,
-  onIllustBookmarkChanged,
-  onNovelBookmarkChanged,
+  onIllustBookmarkChangedFor,
+  onNovelBookmarkChangedFor,
   onNovelMarkerChanged,
   onOpenBookmarkDetail,
   onWatchlistChanged,
@@ -41,7 +41,7 @@ import {
   notifyOpenRelatedUsers,
   notifyUserFollowChanged,
   onOpenRelatedUsers,
-  onUserFollowChanged,
+  onUserFollowChangedFor,
   type FollowRestrict,
 } from "../store/userFollow"
 import { notifyLaunchReady } from "./LaunchCoordinator"
@@ -678,10 +678,8 @@ export function useIllustBookmark(
     if (cached !== undefined) {
       setBookmarkedState(cached)
     }
-    return onIllustBookmarkChanged((changedID, nextBookmarked) => {
-      if (changedID === illustID) {
-        setBookmarkedState(nextBookmarked)
-      }
+    return onIllustBookmarkChangedFor(illustID, (_changedID, nextBookmarked) => {
+      setBookmarkedState(nextBookmarked)
     })
   }, [illustID])
 
@@ -712,10 +710,8 @@ export function useNovelBookmark(
     if (cached !== undefined) {
       setBookmarkedState(cached)
     }
-    return onNovelBookmarkChanged((changedID, nextBookmarked) => {
-      if (changedID === novelID) {
-        setBookmarkedState(nextBookmarked)
-      }
+    return onNovelBookmarkChangedFor(novelID, (_changedID, nextBookmarked) => {
+      setBookmarkedState(nextBookmarked)
     })
   }, [novelID])
 
@@ -801,14 +797,12 @@ export function useUserFollow(
     setFollowRestrictState(effectiveRestrict)
     stateRef.current.followRestrict = effectiveRestrict
 
-    return onUserFollowChanged((changedID, nextFollowed, nextRestrict) => {
-      if (changedID === userID) {
-        const resolvedRestrict = nextFollowed ? (nextRestrict ?? "public") : null
-        stateRef.current.followed = nextFollowed
-        stateRef.current.followRestrict = resolvedRestrict
-        setFollowedState(nextFollowed)
-        setFollowRestrictState(resolvedRestrict)
-      }
+    return onUserFollowChangedFor(userID, (_changedID, nextFollowed, nextRestrict) => {
+      const resolvedRestrict = nextFollowed ? (nextRestrict ?? "public") : null
+      stateRef.current.followed = nextFollowed
+      stateRef.current.followRestrict = resolvedRestrict
+      setFollowedState(nextFollowed)
+      setFollowRestrictState(resolvedRestrict)
     })
   }, [userID, initialFollowed])
 

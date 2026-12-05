@@ -201,7 +201,6 @@ export async function prepareHistoryStorage(): Promise<void> {
   if (!FileManager.existsSync(dir)) {
     FileManager.createDirectorySync(dir, true)
   }
-  warmupHistoryStore()
 }
 
 function toStoredIllustData(illust: PixivIllustration): StoredIllustData {
@@ -272,19 +271,26 @@ function toStoredNovelData(novel: PixivNovel): StoredNovelData {
   }
 }
 
+// HistoryEntry 快照在内存中保持不可变，按对象引用缓存精简序列化形态，
+// 避免 15,000 条历史每次落盘时重复分配上万个临时对象与标签数组。
+const storedEntryCache = new WeakMap<HistoryEntry, StoredHistoryEntry>()
+
 export function toStoredEntry(entry: HistoryEntry): StoredHistoryEntry {
-  if (entry.kind === "illust") {
-    return {
-      kind: "illust",
-      viewedAt: entry.viewedAt,
-      illustration: toStoredIllustData(entry.illustration),
-    }
-  }
-  return {
-    kind: "novel",
-    viewedAt: entry.viewedAt,
-    novel: toStoredNovelData(entry.novel),
-  }
+  const cached = storedEntryCache.get(entry)
+  if (cached) return cached
+  const stored: StoredHistoryEntry = entry.kind === "illust"
+    ? {
+        kind: "illust",
+        viewedAt: entry.viewedAt,
+        illustration: toStoredIllustData(entry.illustration),
+      }
+    : {
+        kind: "novel",
+        viewedAt: entry.viewedAt,
+        novel: toStoredNovelData(entry.novel),
+      }
+  storedEntryCache.set(entry, stored)
+  return stored
 }
 
 function inflateIllust(data: StoredIllustData): PixivIllustration {
@@ -365,11 +371,11 @@ function persistKindSync(kind: HistoryContentKind): boolean {
     const trimmed = list.length > maxLimit ? list.slice(0, maxLimit) : list
     caches[kind] = trimmed as any
     const compactEntries = trimmed.map(toStoredEntry)
+    const serialized = JSON.stringify(compactEntries)
     const filePath = historyFilePath(kind)
-    writeTextSafely(filePath, JSON.stringify(compactEntries), (raw) => {
-      const parsed = JSON.parse(raw)
-      if (!Array.isArray(parsed)) throw new Error(`${kind} 历史记录格式错误`)
-    })
+    // 保留临时文件 + .bak 崩溃恢复语义，但跳过写后全量回读与 JSON.parse，
+    // 消除万级历史落盘时额外一次多兆字节同步读盘与反序列化卡顿。
+    writeTextSafely(filePath, serialized, undefined, true, false)
     dirtyFlags[kind] = false
     return true
   } catch (error: any) {
@@ -477,6 +483,8 @@ export function parseRawEntriesForKind(
 ): (IllustrationHistoryEntry | NovelHistoryEntry)[] {
   const seen = new Set<number>()
   const valid: (IllustrationHistoryEntry | NovelHistoryEntry)[] = []
+  let prevViewedAt = Infinity
+  let isDescending = true
 
   for (const raw of rawEntries) {
     const viewedAt = typeof raw?.viewedAt === "number" ? raw.viewedAt : 0
@@ -485,12 +493,16 @@ export function parseRawEntriesForKind(
       const novelData = raw?.novel
       if (novelData && typeof novelData.id === "number" && !seen.has(novelData.id)) {
         seen.add(novelData.id)
+        if (viewedAt > prevViewedAt) isDescending = false
+        prevViewedAt = viewedAt
         valid.push({ kind: "novel", novel: inflateNovel(novelData), viewedAt })
       }
     } else {
       const illustData = raw?.illustration
       if (illustData && typeof illustData.id === "number" && !seen.has(illustData.id)) {
         seen.add(illustData.id)
+        if (viewedAt > prevViewedAt) isDescending = false
+        prevViewedAt = viewedAt
         valid.push({
           kind: "illust",
           illustration: inflateIllust(illustData),
@@ -500,7 +512,7 @@ export function parseRawEntriesForKind(
     }
   }
 
-  return valid.sort((a, b) => b.viewedAt - a.viewedAt)
+  return isDescending ? valid : valid.sort((a, b) => b.viewedAt - a.viewedAt)
 }
 
 export function warmupHistoryStore(): void {
@@ -570,11 +582,20 @@ export function recordHistory(illustration: PixivIllustration): void {
   if (!loadSettings().recordHistory) return
   const isManga = illustration.type === "manga"
   const kind: HistoryContentKind = isManga ? "manga" : "illustration"
-  const list = [...(loadKindEntries(kind) as IllustrationHistoryEntry[])]
-  const index = list.findIndex((item) => item.illustration.id === illustration.id)
-  if (index >= 0) list.splice(index, 1)
+  const existing = loadKindEntries(kind) as IllustrationHistoryEntry[]
   const entry: IllustrationHistoryEntry = { kind: "illust", illustration, viewedAt: Date.now() }
-  list.unshift(entry)
+  let list: IllustrationHistoryEntry[]
+  if (existing.length > 0 && existing[0].illustration.id === illustration.id) {
+    list = existing.slice()
+    list[0] = entry
+  } else {
+    const index = existing.findIndex((item) => item.illustration.id === illustration.id)
+    if (index > 0) {
+      list = [entry, ...existing.slice(0, index), ...existing.slice(index + 1)]
+    } else {
+      list = [entry, ...existing]
+    }
+  }
   commitKind(kind, list, false)
   for (const fn of entryRecordedListeners) {
     try {
@@ -586,11 +607,20 @@ export function recordHistory(illustration: PixivIllustration): void {
 export function recordNovelHistory(novel: PixivNovel): void {
   if (!loadSettings().recordHistory) return
   const kind: HistoryContentKind = "novel"
-  const list = [...(loadKindEntries(kind) as NovelHistoryEntry[])]
-  const index = list.findIndex((item) => item.novel.id === novel.id)
-  if (index >= 0) list.splice(index, 1)
+  const existing = loadKindEntries(kind) as NovelHistoryEntry[]
   const entry: NovelHistoryEntry = { kind: "novel", novel, viewedAt: Date.now() }
-  list.unshift(entry)
+  let list: NovelHistoryEntry[]
+  if (existing.length > 0 && existing[0].novel.id === novel.id) {
+    list = existing.slice()
+    list[0] = entry
+  } else {
+    const index = existing.findIndex((item) => item.novel.id === novel.id)
+    if (index > 0) {
+      list = [entry, ...existing.slice(0, index), ...existing.slice(index + 1)]
+    } else {
+      list = [entry, ...existing]
+    }
+  }
   commitKind(kind, list, false)
   for (const fn of entryRecordedListeners) {
     try {

@@ -43,7 +43,7 @@
 
 - 保留正文块 ID、章节与结构标记；会话先生成译名/简介/摘要，再整理术语，最后最多两个正文请求并发。
 - 摘要/术语失败显示状态并允许继续正文；正文失败块仅三分重试一次（超时也重试；鉴权、限流、取消与过短块不拆），子段不递归拆分。
-- 订阅快照更新 `NovelInfoSheet` 内的 `NovelTranslationStatus`（展开详情同时显示独立摘要/术语错误 `summaryError`/`glossaryError`）和阅读器；译文写回原正文块，可切换原文（含 `translation` 置空恢复），原始文本与阅读进度不被译文覆盖。竖排引擎 `NovelVerticalReaderView` 在 `loadHTML` 完成后重放缓存/离线插图并按 `novelId` 隔离图片缓存。沉浸阅读器使用自绘顶部栏提供翻译菜单、目录检索与版式控制，隐藏时同时关闭底栏与顶栏命中测试，离线提示横幅亦禁用命中并避让顶栏，不悬浮翻译状态卡片；`store/novelSearch.ts` 的 `resolveSearchableChunks` / `resolveOutlineTitle` 在译文模式下把本篇目录与检索语料同步切换为已完成且未失效的译文。
+- 小说详情先展示概览，进入正文或跳页时挂载阅读器。订阅快照更新概览和 `NovelInfoSheet` 内的 `NovelTranslationStatus`（展开详情同时显示独立摘要/术语错误 `summaryError`/`glossaryError`）和阅读器；译文写回原正文块，可切换原文（含 `translation` 置空恢复），原始文本与阅读进度不被译文覆盖。竖排引擎 `NovelVerticalReaderView` 在 `loadHTML` 完成后重放缓存/离线插图并按 `novelId` 隔离图片缓存。沉浸阅读器使用自绘顶部栏提供翻译菜单、目录检索与版式控制，隐藏时同时关闭底栏与顶栏命中测试，离线提示横幅亦禁用命中并避让顶栏，不悬浮翻译状态卡片；`store/novelSearch.ts` 的 `resolveSearchableChunks` / `resolveOutlineTitle` 在译文模式下把本篇目录与检索语料同步切换为已完成且未失效的译文。
 - 自定义模型可持久化；缓存按 UID、小说/系列、目标语言组织，并校验模型配置、正文、标题、简介与块内容指纹，内存复用还检查块布局。模型密钥不写入译文缓存。
 - 原生助手无稳定模型标识，因此只复用当前会话。缓存写入失败保留内存结果并显示提示。
 - 主入口在 App 后台或脚本最小化时暂停翻译；回到可见前台恢复先前运行的会话。取消通过 AbortController 和任务代次阻止迟到结果覆盖。

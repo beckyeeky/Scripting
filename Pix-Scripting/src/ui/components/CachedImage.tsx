@@ -16,6 +16,7 @@ import {
   cachedFilePath,
   imageCacheRevision,
   loadImage,
+  measureImageAspectRatio,
   onImageCacheChanged,
 } from "../../image/imageLoader"
 import { loadSettings } from "../../store/settings"
@@ -296,12 +297,13 @@ export function CachedImage(props: {
     }
   }, [isTargetLoaded, path])
 
+  const settings = loadSettings()
   const isNoneMode = previewMode === "none"
   const isSharpMode = previewMode === "sharp"
   const resolvedSharpenBlurRadius =
-    sharpenBlurRadius ?? loadSettings().sharpenBlurRadius ?? 0.3
+    sharpenBlurRadius ?? settings.sharpenBlurRadius ?? 0.3
   const resolvedBlurPreviewRadius =
-    blurPreviewRadius ?? loadSettings().blurCrossFadeRadius ?? 2
+    blurPreviewRadius ?? settings.blurCrossFadeRadius ?? 2
 
   // 过渡动画状态管理：
   // 1. 首帧命中或显式禁用淡入/无动画模式时，直接标记为已完成；
@@ -319,9 +321,9 @@ export function CachedImage(props: {
     setTransitionCompleted(false)
   }, [url, disableFadeIn, isNoneMode])
 
-  const fadeDuration = imageFadeDurationSec()
-  const crossFadeDuration = blurCrossFadeDurationSec()
-  const sharpenDuration = sharpenFadeDurationSec()
+  const fadeDuration = Math.max(0.001, Math.min(0.5, (settings.imageFadeInDuration ?? 80) / 1000))
+  const crossFadeDuration = Math.max(0, Math.min(0.25, (settings.blurCrossFadeDuration ?? 80) / 1000))
+  const sharpenDuration = Math.max(0, Math.min(0.25, (settings.sharpenFadeDuration ?? 80) / 1000))
 
   const underlayPath = (
     !transitionCompleted &&
@@ -390,15 +392,7 @@ export function CachedImage(props: {
   const activeMeasurePath = path ?? underlayPath ?? previewPath
   const intrinsicAspect = useMemo(() => {
     if (!activeMeasurePath || !useIntrinsicAspectRatio) return null
-    try {
-      const image = UIImage.fromFile(activeMeasurePath)
-      if (image && image.width > 0 && image.height > 0) {
-        return image.width / image.height
-      }
-    } catch {
-      return null
-    }
-    return null
+    return measureImageAspectRatio(activeMeasurePath)
   }, [activeMeasurePath, useIntrinsicAspectRatio])
 
   // 当传入了有效且明确的 aspectRatioValue 且与图片真实比例差异极小（< 2% 浮点/整数缩放舍入误差）时，
