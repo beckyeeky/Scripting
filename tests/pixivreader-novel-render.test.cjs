@@ -240,6 +240,7 @@ function mountNovelDetail(options = {}) {
   const readerSettings = loadTsModule("Pix-Scripting/src/store/novelReaderSettings.ts", {
     "./dataDirectory": stack.dataDirectory,
     "./safeFile": stack.safeFile,
+    "../assets/wereadPaperYellow": loadTsModule("Pix-Scripting/src/assets/wereadPaperYellow.ts"),
   }, { FileManager: stack.FileManager, Animation: { smooth: (options) => options } })
   if (options.offline) {
     const saved = stack.library.saveOfflineEpisode({
@@ -392,7 +393,7 @@ function mountNovelDetail(options = {}) {
     "../store/novelSearch": { jumpFeedbackText: () => "", NOVEL_SEARCH_KIND: {} },
     "./useNovelTranslation": { useNovelTranslation: () => options.translation ?? { session: null, snapshot: null } },
     "./NovelTranslationStatus": { NovelTranslationStatus: "NovelTranslationStatus" },
-    "./NovelInfoSheet": { NovelInfoSheet: "NovelInfoSheet" },
+    "./NovelInfoSheet": { NovelAuthorCard: "NovelAuthorCard", RelatedNovelsSection: "RelatedNovelsSection" },
     "./components/ConnectionRow": { ConnectionRow: "ConnectionRow" },
     "./NovelImmersiveReader": { NovelImmersiveReaderView: "NovelImmersiveReaderView" },
     "./components/pageChrome": {
@@ -445,8 +446,32 @@ function mountNovelReaderView(options = {}) {
     dispose() { this.disposed = true }
   }
   const translatorCalls = []
+  const readerSettingsDeps = loadTsModule("Pix-Scripting/src/store/novelReaderSettings.ts", {
+    "./dataDirectory": { migrateLocalToCloudIfNeeded() {}, pixivNovelReaderDirectory: () => "/tmp/pix-novel-reader-test" },
+    "./safeFile": { recoverFile() {}, writeTextSafely() {} },
+    "../assets/wereadPaperYellow": loadTsModule("Pix-Scripting/src/assets/wereadPaperYellow.ts"),
+  }, { FileManager: { isiCloudEnabled: false, existsSync: () => false } })
+  const readerSettingsStub = {
+    ...readerSettingsDeps,
+    calculateLineSpacing: () => 6,
+    loadNovelReaderSettings: () => options.settings ?? {
+      layoutDirection: "vertical",
+      pageDisplayMode: "continuous",
+      fontSize: 18,
+      fontWeight: "regular",
+      lineSpacingLevel: 1,
+    },
+    onNovelReaderSettingsChanged: () => () => {},
+    resolveFontName: () => null,
+  }
+  const readerShared = loadTsModule("Pix-Scripting/src/ui/novelReaderShared.ts", {
+    "../store/novelReaderSettings": readerSettingsStub,
+    "./components/shadow": loadTsModule("Pix-Scripting/src/ui/components/shadow.ts"),
+  })
   const reader = loadTsModule(NOVEL_READER, {
     "./novelInlineMarkup": loadTsModule("Pix-Scripting/src/ui/novelInlineMarkup.ts"),
+    "./novelReaderShared": readerShared,
+    "./components/shadow": loadTsModule("Pix-Scripting/src/ui/components/shadow.ts"),
     scripting: {
       ...hostViewStubs([
         "Button", "Divider", "Group", "HStack", "Image", "ProgressView", "Rectangle", "ScrollView",
@@ -478,18 +503,7 @@ function mountNovelReaderView(options = {}) {
     },
     "../downloader/photoAlbum": { saveImageToPixivAlbum: async () => true, withAlbumKeepAlive: async (fn) => fn() },
     "../store/settings": { loadSettings: () => ({}) },
-    "../store/novelReaderSettings": {
-      calculateLineSpacing: () => 6,
-      loadNovelReaderSettings: () => options.settings ?? {
-        layoutDirection: "vertical",
-        pageDisplayMode: "continuous",
-        fontSize: 18,
-        fontWeight: "regular",
-        lineSpacingLevel: 1,
-      },
-      onNovelReaderSettingsChanged: () => () => {},
-      resolveFontName: () => null,
-    },
+    "../store/novelReaderSettings": readerSettingsStub,
     "../store/novelProgress": { getNovelProgress: () => undefined, recordNovelProgress: () => {} },
     "../store/novelOfflineLibrary": {
       completePendingOfflineImage: async () => null,
@@ -669,7 +683,7 @@ test("小说详情：网络失败回退离线书库后可重渲染，离线系�
   assert.doesNotThrow(() => harness.runtime.render())
 })
 
-test("小说详情默认先展示标题、简介、翻译卡片与阅读入口，点击开始阅读后再挂载正文", async () => {
+test("小说详情采用两层结构：完整详情页直接展示作者与相关推荐，一步直达正文并可返回", async () => {
   const snapshot = { mode: "translated", translatedTitle: "译文标题", translatedCaption: "译文简介", done: 0, total: 3, running: false }
   const harness = mountNovelDetail({
     failNetwork: true,
@@ -687,33 +701,49 @@ test("小说详情默认先展示标题、简介、翻译卡片与阅读入口�
     return renderScroll({ scrollTo() {} })
   }
 
-  // 1. 进入小说详情默认处于概览页：显示标题、简介、翻译面板，不提前挂载正文引擎
-  const overview = renderContent()
-  assert.equal(findNodes(overview, "NovelReaderView").length, 0)
-  assert.equal(findNodes(overview, "NovelTranslationStatus").length, 1)
-  assert.ok(findNodes(overview, "Text").some((n) => JSON.stringify(n.props.children).includes("译文标题")))
-  assert.ok(findNodes(overview, "ExpandableIntroduction").some((n) => n.props.text === "译文简介"))
+  // 1. 第一层（作品详情页）：显示标题、简介、翻译面板、作者作品卡与相关推荐，不提前挂载正文引擎，也无多余弹窗入口
+  const detailLayer = renderContent()
+  assert.equal(findNodes(detailLayer, "NovelReaderView").length, 0)
+  assert.equal(findNodes(detailLayer, "NovelTranslationStatus").length, 1)
+  assert.equal(findNodes(detailLayer, "NovelAuthorCard").length, 1)
+  assert.equal(findNodes(detailLayer, "RelatedNovelsSection").length, 1)
+  assert.ok(findNodes(detailLayer, "Text").some((n) => JSON.stringify(n.props.children).includes("译文标题")))
+  assert.ok(findNodes(detailLayer, "ExpandableIntroduction").some((n) => n.props.text === "译文简介"))
 
-  // 2. 作品信息按钮仍可打开 NovelInfoSheet
   const tree = harness.runtime.render()
-  const infoButton = findNodes(tree, "Button").find((node) =>
-    findNodes(node, "Image").some((icon) => icon.props.systemName === "text.book.closed"))
-  assert.ok(infoButton)
-  infoButton.props.action()
-  const afterInfo = renderContent()
-  const panel = findNodes(afterInfo, "VStack").map((node) => node.props.sheet).find((sheet) =>
-    sheet?.content?.type === "NovelInfoSheet")
-  assert.equal(panel.isPresented, true)
-  assert.equal(panel.content.props.displayedTitle, "译文标题")
-  assert.equal(panel.content.props.displayedCaption, "译文简介")
-  assert.equal(panel.content.props.translationStatus.props.snapshot, snapshot)
+  assert.equal(
+    findNodes(tree, "VStack").some((node) => node.props.sheet?.content?.type === "NovelInfoSheet"),
+    false,
+    "不应存在重复的作品信息弹窗层级"
+  )
+  assert.equal(
+    findNodes(tree, "Button").some((node) =>
+      findNodes(node, "Image").some((icon) => icon.props.systemName === "text.book.closed") &&
+      node.props.accessibilityLabel === "作品信息"),
+    false,
+    "不应保留冗余的作品信息悬浮球"
+  )
+  assert.equal(
+    findNodes(detailLayer, "Text").some((n) => JSON.stringify(n.props.children).includes("查看完整作品信息、作者作品与相关推荐")),
+    false
+  )
 
-  // 3. 点击「开始阅读」后切入正文阅读态并挂载 NovelReaderView
-  const startReadBtn = findNodes(afterInfo, "Button").find((node) => node.props.title === "开始阅读")
-  assert.ok(startReadBtn, "概览页应具备明显的开始阅读入口")
+  // 2. 点击「开始阅读」直达第二层（正文阅读器）
+  const startReadBtn = findNodes(detailLayer, "Button").find((node) => node.props.title === "开始阅读")
+  assert.ok(startReadBtn, "详情页应具备明显的开始阅读入口")
   startReadBtn.props.action()
-  const reading = renderContent()
-  assert.ok(findNodes(reading, "NovelReaderView").length > 0)
+  const readingLayer = renderContent()
+  assert.ok(findNodes(readingLayer, "NovelReaderView").length > 0)
+  assert.equal(findNodes(readingLayer, "NovelAuthorCard").length, 0)
+  assert.equal(findNodes(readingLayer, "RelatedNovelsSection").length, 0)
+
+  // 3. 阅读态顶部提供「作品详情」返回第一层
+  const backBtn = findNodes(readingLayer, "Button").find((node) => node.props.title === "作品详情")
+  assert.ok(backBtn, "正文阅读器应提供返回作品详情的入口")
+  backBtn.props.action()
+  const backToDetail = renderContent()
+  assert.equal(findNodes(backToDetail, "NovelReaderView").length, 0)
+  assert.equal(findNodes(backToDetail, "NovelAuthorCard").length, 1)
 })
 
 test("小说竖排：NovelReaderView 进入竖向引擎并透传续读锚点与控制器通道", async () => {

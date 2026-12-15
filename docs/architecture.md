@@ -19,13 +19,14 @@
 | `index.tsx`、`src/bootstrap.ts` | 启动存储/服务、路由种子、前后台与最小化恢复、关闭时资源清理 |
 | `home_screen_default_ui.tsx` | Scripting 首页入口，复用根 UI/初始化，有自身 Tab 与恢复事件处理 |
 | `widget.tsx`、`app_intents.tsx`、`live_activity.tsx` | 桌面画框小组件、收藏/切图及下载控制意图、下载实时活动 UI |
-| `src/ui/` | 根视图、导航与 iPad 双栏、列表、详情、阅读、设置、操作反馈；公共外观在 `components/`，环境光在 `ambient/` |
+| `src/ui/` | 根视图、导航与 iPad 双栏、列表、详情、阅读、设置、操作反馈；公共外观与权限引导在 `components/`（`PermissionGateView.tsx`、`PermissionGuideSheet.tsx`），环境光在 `ambient/` |
 | `src/api/auth.ts`、`session.ts`、`client.ts`、`pixiv.ts` | PKCE/Keychain 凭证、会话代次与刷新、请求节流/来源控制、Pixiv 业务接口 |
 | `src/api/aiService.ts`、`aiAdapters/` | AI 提示词、翻译校验与上下文生成；协议分发、流式解析及模型思考参数适配 |
 | `src/store/` | 设置、历史、收藏/屏蔽、缓存、阅读进度、账号状态、翻译会话与安全文件写入；小说离线书库 `novelOfflineLibrary.ts`、离线插图 `novelOfflineImages.ts`、系列离线 `novelSeriesOffline.ts`、锚点 `novelAnchor.ts`、目录/检索 `novelOutline.ts`/`novelSearch.ts`、译文台账 `novelTranslationLedger.ts` |
-| `src/ui/novelReaderRuntime.ts`、`novelOfflineCapture.ts`、`NovelOutlineSearchSheet.tsx` | 阅读器注入运行时（锚点协议/命中高亮）、正文插图离线任务适配、目录与检索面板 |
+| `src/ui/novelReaderRuntime.ts`、`novelReaderShared.ts`、`novelOfflineCapture.ts`、`NovelOutlineSearchSheet.tsx` | 阅读器注入运行时（锚点协议/命中高亮）、共享排版/字符规范化与 WebView 释放门控、正文插图离线任务适配、目录与检索面板 |
+| `src/assets/wereadPaperYellow.ts` | 内置阅读器纸张主题（`weread_paper`）底纹资源 |
 | `src/downloader/` | 任务管理、暂停/恢复/取消、进度、文件目录、单篇/系列与 EPUB/CBZ/TXT 等导出 |
-| `src/image/`、`src/ugoira/`、`src/platform/` | 图片加载/颜色、动图转换、触觉与 Pro 能力适配 |
+| `src/image/`、`src/ugoira/`、`src/platform/` | 图片加载/颜色、动图转换、触觉、Pro 能力与系统权限引导（`permissions.ts`）适配 |
 
 现有依赖不是完全单向：`downloader/seriesDownloader.ts` 与 `ui/useNovelTranslation.ts` 都引用 `ui/NovelReader.tsx` 的 `parseNovelToChunks`。`store/novelExport.ts` 负责译文源文本重建与完整性判断，文件输出由 downloader 完成。后续调整解析位置时必须同时检查阅读、翻译和导出调用方。
 
@@ -43,7 +44,7 @@
 
 - 保留正文块 ID、章节与结构标记；会话先生成译名/简介/摘要，再整理术语，最后最多两个正文请求并发。
 - 摘要/术语失败显示状态并允许继续正文；正文失败块仅三分重试一次（超时也重试；鉴权、限流、取消与过短块不拆），子段不递归拆分。
-- 小说详情先展示概览，进入正文或跳页时挂载阅读器。订阅快照更新概览和 `NovelInfoSheet` 内的 `NovelTranslationStatus`（展开详情同时显示独立摘要/术语错误 `summaryError`/`glossaryError`）和阅读器；译文写回原正文块，可切换原文（含 `translation` 置空恢复），原始文本与阅读进度不被译文覆盖。竖排引擎 `NovelVerticalReaderView` 在 `loadHTML` 完成后重放缓存/离线插图并按 `novelId` 隔离图片缓存。沉浸阅读器使用自绘顶部栏提供翻译菜单、目录检索与版式控制，隐藏时同时关闭底栏与顶栏命中测试，离线提示横幅亦禁用命中并避让顶栏，不悬浮翻译状态卡片；`store/novelSearch.ts` 的 `resolveSearchableChunks` / `resolveOutlineTitle` 在译文模式下把本篇目录与检索语料同步切换为已完成且未失效的译文。
+- 小说阅读收口为两层结构：第一层 `NovelDetail` 展示完整作品详情并直接内嵌作者作品（`NovelAuthorCard`）与相关推荐（`RelatedNovelsSection`），点击开始或继续阅读、跳页时进入第二层正文阅读器；不再通过二级 `NovelInfoSheet` 弹窗跳转推荐或作者列表。订阅快照更新第一层详情和正文阅读器（含独立摘要/术语错误 `summaryError`/`glossaryError`）；译文写回原正文块，可切换原文（含 `translation` 置空恢复），原始文本与阅读进度不被译文覆盖。竖排引擎 `NovelVerticalReaderView` 在 `loadHTML` 完成后重放缓存/离线插图并按 `novelId` 隔离图片缓存。沉浸阅读器使用自绘顶部栏提供翻译菜单、目录检索与版式控制，隐藏时同时关闭底栏与顶栏命中测试，离线提示横幅亦禁用命中并避让顶栏，不悬浮翻译状态卡片；`store/novelSearch.ts` 的 `resolveSearchableChunks` / `resolveOutlineTitle` 在译文模式下把本篇目录与检索语料同步切换为已完成且未失效的译文。
 - 自定义模型可持久化；缓存按 UID、小说/系列、目标语言组织，并校验模型配置、正文、标题、简介与块内容指纹，内存复用还检查块布局。模型密钥不写入译文缓存。
 - 原生助手无稳定模型标识，因此只复用当前会话。缓存写入失败保留内存结果并显示提示。
 - 主入口在 App 后台或脚本最小化时暂停翻译；回到可见前台恢复先前运行的会话。取消通过 AbortController 和任务代次阻止迟到结果覆盖。

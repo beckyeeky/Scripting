@@ -117,3 +117,7 @@
 ## D015：小说详情优先展示概览（2026-12-05，已实现）
 
 为便于阅读前查看简介、选择原文或译文，概览提供阅读与翻译入口。普通正文阅读器延迟至用户开始阅读或跳页时挂载，概览滚动不更新阅读进度。入口回归见 `tests/pixivreader-novel-render.test.cjs`。
+
+## D016：小说详情与正文收口为两层结构（2026-12-15，已实现）
+
+合并上游 1.8.52 时将此前“概览简介 → 含推荐与作者作品的 `NovelInfoSheet` 弹窗 → 正文阅读器”三层路径收口为两层：第一层由 `src/ui/NovelDetail.tsx` 直接内嵌 `src/ui/NovelInfoSheet.tsx` 导出的 `NovelAuthorCard` 与 `RelatedNovelsSection`，承担完整简介、翻译控制、作者其他小说与相关推荐展示；第二层直接进入正文阅读器（返回按钮为“作品详情”，目录/检索悬浮入口仅在正文层显示）。删除多余的信息弹窗入口与悬浮按钮，回归见 `tests/pixivreader-novel-render.test.cjs`。

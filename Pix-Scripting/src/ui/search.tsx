@@ -3,6 +3,7 @@ import {
   Device,
   Divider,
   FlowLayout,
+  GeometryReader,
   Group,
   HStack,
   Image,
@@ -115,6 +116,7 @@ import {
   appToolbar,
   ConnectionRow,
   connectionPreviewImageURLs,
+  connectionPreviewSide,
   CachedImage,
   EmptyView,
   ErrorView,
@@ -1222,7 +1224,12 @@ export function SearchView(props: {
           ? novelPaged
           : userSearchPaged
 
+    // ⚠️ GeometryReader 必须包在 ScrollView 外面，否则滚动内容会被吃掉高度提案。
     return (
+      <GeometryReader>
+        {(proxy) => {
+          const userPreviewSide = connectionPreviewSide(proxy.size.width)
+          return (
       <RefreshableScrollView
         refreshable={async () => {
           if (submitted && !searchPresented) {
@@ -1254,6 +1261,7 @@ export function SearchView(props: {
                 items={userSuggestions}
                 loading={userSuggestionsLoading}
                 hideNovels={hideNovels}
+                previewSide={userPreviewSide}
               />
             </VStack>
           ) : null}
@@ -1306,6 +1314,7 @@ export function SearchView(props: {
                 <RecommendedUsersSection
                   paged={userRecommendedPaged}
                   hideNovels={hideNovels}
+                  previewSide={userPreviewSide}
                 />
               )}
             </VStack>
@@ -1525,12 +1534,16 @@ export function SearchView(props: {
                 <UserResults
                   paged={userSearchPaged}
                   hideNovels={hideNovels}
+                  previewSide={userPreviewSide}
                 />
               )}
             </VStack>
           ) : null}
         </VStack>
       </RefreshableScrollView>
+          )
+        }}
+      </GeometryReader>
     )
   }
 
@@ -2241,8 +2254,9 @@ function UserSuggestionsSection(props: {
   items: UserItem[]
   loading: boolean
   hideNovels?: boolean
+  previewSide: number
 }) {
-  const { items, loading, hideNovels } = props
+  const { items, loading, hideNovels, previewSide } = props
 
   if (loading && items.length === 0) {
     return <LoadingView />
@@ -2279,6 +2293,7 @@ function UserSuggestionsSection(props: {
           key={preview.user.id}
           preview={preview}
           showFollowControl={preview.user.id !== session.userID}
+          previewSide={previewSide}
           hideNovels={hideNovels}
           priority={index}
         />
@@ -2795,8 +2810,9 @@ function TrendingSection(props: {
 function RecommendedUsersSection(props: {
   paged: ReturnType<typeof usePagedList<UserItem>>
   hideNovels?: boolean
+  previewSide: number
 }) {
-  const { paged, hideNovels } = props
+  const { paged, hideNovels, previewSide } = props
   const tail = paged.items[paged.items.length - 1]
 
   if (paged.initialLoading && paged.items.length === 0) {
@@ -2818,6 +2834,7 @@ function RecommendedUsersSection(props: {
           key={preview.user.id}
           preview={preview}
           showFollowControl={preview.user.id !== session.userID}
+          previewSide={previewSide}
           hideNovels={hideNovels}
           priority={index}
         />
@@ -2839,8 +2856,9 @@ function RecommendedUsersSection(props: {
 function UserResults(props: {
   paged: ReturnType<typeof usePagedList<UserItem>>
   hideNovels?: boolean
+  previewSide: number
 }) {
-  const { paged, hideNovels } = props
+  const { paged, hideNovels, previewSide } = props
   const tail = paged.items[paged.items.length - 1]
 
   return (
@@ -2850,6 +2868,7 @@ function UserResults(props: {
           key={preview.user.id}
           preview={preview}
           showFollowControl={preview.user.id !== session.userID}
+          previewSide={previewSide}
           hideNovels={hideNovels}
           priority={index}
         />

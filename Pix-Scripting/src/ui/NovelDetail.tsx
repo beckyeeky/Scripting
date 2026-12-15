@@ -22,6 +22,7 @@ import {
   useState,
   VStack,
   ZStack,
+  type Color,
   VirtualNode,
   type ScrollViewProxy,
 } from "scripting"
@@ -137,7 +138,7 @@ import {
 import { buildOfflineImageTasks } from "./novelOfflineCapture"
 import { jumpFeedbackText, type ReaderEngineKind } from "../store/novelSearch"
 import { useNovelTranslation } from "./useNovelTranslation"
-import { NovelInfoSheet } from "./NovelInfoSheet"
+import { NovelAuthorCard, RelatedNovelsSection } from "./NovelInfoSheet"
 import { NovelTranslationStatus } from "./NovelTranslationStatus"
 import { NovelImmersiveReaderView } from "./NovelImmersiveReader"
 import {
@@ -149,8 +150,11 @@ import { NovelAISheet, type NovelAIMode } from "./aiSheet"
 import { NovelTypographySheet } from "./NovelTypographySheet"
 import {
   NOVEL_TRANSLATION_TARGETS,
+  isPaperThemeDisablingAmbient,
   loadNovelReaderSettings,
   onNovelReaderSettingsChanged,
+  resolvePaperBackdropHex,
+  resolvePaperThemeColorScheme,
   type NovelReaderSettings,
 } from "../store/novelReaderSettings"
 import {
@@ -191,7 +195,10 @@ function isVirtualNode(v: unknown): v is VirtualNode {
 export function NovelDetailView(props: { novelID: number }) {
   const { novelID } = props
   const cachedNovel = useMemo(() => getCachedNovel(novelID), [novelID])
-  const [novel, setNovel] = useState<PixivNovelDetail | null>(null)
+  // 缓存直出（与插画详情页同构）：有缓存时首帧就是完整主分支，顶栏与内容立刻在
+  const [novel, setNovel] = useState<PixivNovelDetail | null>(
+    () => (cachedNovel as PixivNovelDetail | undefined) ?? null
+  )
   const [text, setText] = useState("")
   // 在任何 render 期读取之前初始化，避免 TDZ 白屏；hook 顺序保持稳定。
   const offlineSeriesRef = useRef<{ id: number; title: string | null; episodeNumber: number | null } | null>(null)
@@ -241,6 +248,9 @@ export function NovelDetailView(props: { novelID: number }) {
   // 既对齐 Android 版阅读入口流程，又避免打开详情瞬间立即挂载重型正文视图。
   const [readingBody, setReadingBody] = useState(false)
   const [readerSettings, setReaderSettings] = useState<NovelReaderSettings>(() => loadNovelReaderSettings())
+  const paperDisablesAmbient = isPaperThemeDisablingAmbient(readerSettings)
+  const paperBackdropHex = resolvePaperBackdropHex(readerSettings)
+  const paperColorScheme = resolvePaperThemeColorScheme(readerSettings)
   const [aiMode, setAIMode] = useState<NovelAIMode>("caption")
   const [markerPage, setMarkerPage] = useNovelMarker(novelID, null)
   const initialProgress = useMemo(() => getNovelProgress(novelID), [novelID])
@@ -273,6 +283,8 @@ export function NovelDetailView(props: { novelID: number }) {
     Device.isiPad &&
     !isSplitViewActive &&
     layout.width >= Device.screen.width - 20
+  // 大屏版心仅在 iPad 非分栏（全屏）模式生效，分栏模式右栏本身占不满全屏
+  const allowContentWidth = Device.isiPad && !isSplitViewActive
 
   // 底部自绘覆盖层（苹果音乐浮动胶囊）的**实测**高度；未出现为 0。
   // 避让值跟随胶囊内容自适应，不写死常量。
@@ -1021,7 +1033,6 @@ export function NovelDetailView(props: { novelID: number }) {
   )
   const [offlineReading, setOfflineReading] = useState(false)
   const [showOutlineSearch, setShowOutlineSearch] = useState(false)
-  const [showInfo, setShowInfo] = useState(false)
   /** 续读/目录检索恢复的说明文案（精确命中不打扰用户） */
   const [anchorNotice, setAnchorNotice] = useState<string | null>(null)
   /**
@@ -1468,7 +1479,9 @@ export function NovelDetailView(props: { novelID: number }) {
     await ShareSheet.present([`https://www.pixiv.net/novel/show.php?id=${novel.id}`])
   }
 
-  if (loading) {
+  // 缓存直出：有缓存时 novel 从首帧就不为空，直接走主分支；
+  // 无缓存（或缓存状态下网络失败且无离线正文本）才落到占位页。
+  if (!novel || (error && !text)) {
     return (
       <ZStack>
         {isVirtualNode(ambientBackground) ? (
@@ -1483,27 +1496,11 @@ export function NovelDetailView(props: { novelID: number }) {
           toolbarBackgroundVisibility={PAGE_TOOLBAR_BACKGROUND_VISIBILITY}
           scrollContentBackground="hidden"
         >
-          <LoadingView />
-        </ScrollView>
-      </ZStack>
-    )
-  }
-  if (error || !novel) {
-    return (
-      <ZStack>
-        {isVirtualNode(ambientBackground) ? (
-          ambientBackground
-        ) : (
-          <Rectangle fill={ambientBackground ?? "clear"} ignoresSafeArea={true} />
-        )}
-        <ScrollView
-          navigationTitle=""
-          navigationBarTitleDisplayMode="inline"
-          toolbarBackground={PAGE_TOOLBAR_BACKGROUND}
-          toolbarBackgroundVisibility={PAGE_TOOLBAR_BACKGROUND_VISIBILITY}
-          scrollContentBackground="hidden"
-        >
-          <ErrorView message={error ?? "小说不存在"} onRetry={load} />
+          {error ? (
+            <ErrorView message={error} onRetry={load} />
+          ) : (
+            <LoadingView />
+          )}
         </ScrollView>
       </ZStack>
     )
@@ -1625,7 +1622,7 @@ export function NovelDetailView(props: { novelID: number }) {
 
   function renderFloatingActionLayer() {
     const quickButton = renderQuickButton()
-    const outlineButton = text ? (
+    const outlineButton = readingBody && text ? (
       <Button buttonStyle="plain" accessibilityLabel="目录与正文检索" action={() => {
         triggerHaptic("light")
         setShowOutlineSearch(true)
@@ -1636,27 +1633,16 @@ export function NovelDetailView(props: { novelID: number }) {
         </ZStack>
       </Button>
     ) : null
-    const infoButton = (
-      <Button buttonStyle="plain" accessibilityLabel="作品信息" action={() => {
-        triggerHaptic("light")
-        setShowInfo(true)
-      }}>
-        <ZStack frame={{ width: 46, height: 46 }} alignment="center"
-          glassEffect={appInteractiveGlass("circle")} contentShape="circle" shadow={shadowFloat}>
-          <Image systemName="text.book.closed" font="headline" fontWeight="semibold" />
-        </ZStack>
-      </Button>
-    )
+    if (!quickButton && !outlineButton) return null
     const leading = quickActionPos === "leading" ? quickButton : outlineButton
     const trailing = quickActionPos === "trailing" ? quickButton : outlineButton
 
     return (
       <HStack alignment="center" frame={{ maxWidth: "infinity" }}
         padding={{ bottom: 20 + bottomOverlayInset, horizontal: 30 }}>
-        {leading ?? infoButton}
+        {leading}
         <Spacer />
-        {leading && trailing ? <Group>{infoButton}<Spacer /></Group> : null}
-        {trailing ?? (leading ? infoButton : null)}
+        {trailing}
       </HStack>
     )
   }
@@ -1667,8 +1653,11 @@ export function NovelDetailView(props: { novelID: number }) {
       alignment="bottom"
       toolbarBackground={PAGE_TOOLBAR_BACKGROUND}
       toolbarBackgroundVisibility={PAGE_TOOLBAR_BACKGROUND_VISIBILITY}
+      preferredColorScheme={readingBody ? (paperColorScheme ?? undefined) : undefined}
     >
-      {isVirtualNode(ambientBackground) ? (
+      {readingBody && paperDisablesAmbient ? (
+        <Rectangle fill={(paperBackdropHex ?? "systemBackground") as Color} ignoresSafeArea={true} />
+      ) : isVirtualNode(ambientBackground) ? (
         ambientBackground
       ) : (
         <Rectangle fill={ambientBackground ?? "clear"} ignoresSafeArea={true} />
@@ -2009,7 +1998,9 @@ export function NovelDetailView(props: { novelID: number }) {
                 }}
               />
             </Menu>
-            <Button title="作品信息" systemImage="text.book.closed" action={() => setShowInfo(true)} />
+            {readingBody ? (
+              <Button title="作品详情" systemImage="text.book.closed" action={() => setReadingBody(false)} />
+            ) : null}
             <Menu title="信息" systemImage="info.circle">
               <Button
                 title={`作者：${current.user.name}`}
@@ -2335,35 +2326,34 @@ export function NovelDetailView(props: { novelID: number }) {
             ) : null}
 
             {!text ? (
-              <VStack key="novel-text-empty" padding={{ horizontal: 4 }}>
-                <Text font="footnote" foregroundStyle="secondaryLabel">
-                  {textError ?? "（正文为空）"}
-                </Text>
-              </VStack>
+              loading ? (
+                <LoadingView />
+              ) : (
+                <VStack key="novel-text-empty" padding={{ horizontal: 4 }}>
+                  <Text font="footnote" foregroundStyle="secondaryLabel">
+                    {textError ?? "（正文为空）"}
+                  </Text>
+                </VStack>
+              )
             ) : null}
 
-            <Button
-              buttonStyle="plain"
-              action={() => {
-                triggerHaptic("light")
-                setShowInfo(true)
-              }}
-            >
-              <HStack
-                spacing={6}
-                alignment="center"
-                padding={{ horizontal: 14, vertical: 10 }}
-                glassEffect={appGlass({ type: "rect", cornerRadius: 14 })}
-                frame={{ maxWidth: "infinity" }}
-              >
-                <Image systemName="text.book.closed" font="subheadline" foregroundStyle="secondaryLabel" />
-                <Text font="subheadline" foregroundStyle="secondaryLabel">
-                  查看完整作品信息、作者作品与相关推荐
-                </Text>
-                <Spacer />
-                <Image systemName="chevron.right" font="caption" foregroundStyle="tertiaryLabel" />
-              </HStack>
-            </Button>
+            {current.user ? (
+              <NovelAuthorCard
+                user={current.user}
+                onFollowSuccess={() => {
+                  if (!loadSettings().showRelatedUsersOnFollow) return
+                  setTimeout(() => setShowRelatedUsers(true), 320)
+                }}
+              />
+            ) : null}
+
+            <VStack key={`novel-related-${current.id}`}>
+              <RelatedNovelsSection
+                key={`related-novels-${current.id}`}
+                novelID={current.id}
+                ready={!loading || readerReady}
+              />
+            </VStack>
           </VStack>
         ) : (
           <VStack key="novel-reader-body-section" alignment="leading" spacing={8} frame={{ maxWidth: "infinity" }}>
@@ -2374,7 +2364,7 @@ export function NovelDetailView(props: { novelID: number }) {
               frame={{ maxWidth: "infinity" }}
             >
               <Button
-                title="返回简介与翻译"
+                title="作品详情"
                 systemImage="chevron.left"
                 buttonStyle="bordered"
                 action={() => {
@@ -2423,7 +2413,7 @@ export function NovelDetailView(props: { novelID: number }) {
                 markerPage={markerPage}
                 currentPage={currentPage}
                 textEmbeddedImages={textEmbeddedImages}
-                ambientEnabled={ambientEnabled}
+                ambientEnabled={ambientEnabled && !paperDisablesAmbient}
                 ambientPalette={ambientPalette}
                 ambientAlgorithm={ambientAlgorithm}
                 onJumpToPage={handlePageChange}
@@ -2460,6 +2450,8 @@ export function NovelDetailView(props: { novelID: number }) {
                   }
                 }}
               />
+            ) : loading ? (
+              <LoadingView />
             ) : (
               <VStack key="novel-text-empty" padding={{ horizontal: 8 }}>
                 <Text font="footnote" foregroundStyle="secondaryLabel">
@@ -2488,40 +2480,11 @@ export function NovelDetailView(props: { novelID: number }) {
 
       <VStack
         sheet={{
-          isPresented: showInfo,
-          onChanged: setShowInfo,
-          content: showInfo ? (
-            <NovelInfoSheet
-              novel={current}
-              displayedTitle={displayedTitle}
-              displayedCaption={displayedCaption}
-              textLength={current.text_length ?? text?.length ?? 0}
-              seriesID={resolvedSeriesID}
-              seriesTitle={resolvedSeriesTitle}
-              coverUrl={coverUrl}
-              readerReady={readerReady}
-              translationStatus={text && translationSession && translation
-                ? <NovelTranslationStatus session={translationSession} snapshot={translation} />
-                : undefined}
-              onClose={() => setShowInfo(false)}
-              onNavigateAway={() => setShowInfo(false)}
-              onOpenComments={() => {
-                setShowInfo(false)
-                setTimeout(() => setShowComments(true), 320)
-              }}
-              onFollowSuccess={() => {
-                if (!loadSettings().showRelatedUsersOnFollow) return
-                setShowInfo(false)
-                setTimeout(() => setShowRelatedUsers(true), 320)
-              }}
-            />
-          ) : <VStack />,
-        }}
-      />
-      <VStack
-        sheet={{
           content: (
-            <NovelTypographySheet onClose={() => setShowTypographySheet(false)} />
+            <NovelTypographySheet
+              onClose={() => setShowTypographySheet(false)}
+              allowContentWidth={allowContentWidth}
+            />
           ),
           isPresented: showTypographySheet,
           onChanged: setShowTypographySheet,
@@ -2631,6 +2594,7 @@ export function NovelDetailView(props: { novelID: number }) {
               coverUrl={coverUrl}
               text={text ?? ""}
               textEmbeddedImages={textEmbeddedImages}
+              allowContentWidth={allowContentWidth}
               markerPage={markerPage}
               currentPage={currentPage}
               initialChunkId={lastRecordedChunkRef.current ?? undefined}

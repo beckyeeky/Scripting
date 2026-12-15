@@ -110,6 +110,7 @@ function createDeviceEnv({ userID = 1001, isiCloudEnabled = false, iCloudRoot = 
     {
       "./dataDirectory": dataDirectory,
       "./safeFile": safeFile,
+      "../assets/wereadPaperYellow": loadModule("Pix-Scripting/src/assets/wereadPaperYellow.ts"),
     },
     globals
   )

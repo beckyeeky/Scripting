@@ -30,11 +30,21 @@ import type { IllustAmbientPalette } from "../image/colorExtractor"
 import { generateAmbientBackgroundCss } from "./ambient"
 import {
   calculateLineSpacing,
+  isPaperThemeDisablingAmbient,
   loadNovelReaderSettings,
   onNovelReaderSettingsChanged,
   resolveFontName,
+  resolvePaperThemePalette,
   type NovelReaderSettings,
 } from "../store/novelReaderSettings"
+import {
+  buildTypographyPayload,
+  disposeNovelWebViewController,
+  renderNovelParagraphsHtml,
+  resolvePaperBgKey,
+  runAfterNovelWebViewRelease,
+} from "./novelReaderShared"
+import { WEB_GLASS_SHADOW } from "./components/shadow"
 import { getNovelProgress, recordNovelProgress } from "../store/novelProgress"
 import { completePendingOfflineImage, offlineImagePathMap } from "../store/novelOfflineLibrary"
 import type { NovelTranslationSnapshot } from "../store/novelTranslation"
@@ -476,7 +486,33 @@ function NovelChunkTextView(props: {
   const { text, settings } = props
 
   const fontName = resolveFontName(settings.fontId, settings.customFontPostscriptName)
-  const lineSpacing = calculateLineSpacing(settings.fontSize, settings.lineSpacingLevel)
+  const lineSpacing =
+    typeof settings.lineHeightRatio === "number" && isFinite(settings.lineHeightRatio)
+      ? Math.round(settings.fontSize * Math.max(0.2, settings.lineHeightRatio - 1))
+      : calculateLineSpacing(settings.fontSize, settings.lineSpacingLevel)
+  const horizontalPad =
+    settings.pageMargin === "full"
+      ? 8
+      : settings.pageMargin === "narrow"
+      ? 12
+      : settings.pageMargin === "wide"
+      ? 24
+      : settings.pageMargin === "extra_wide"
+      ? 32
+      : 16
+  const verticalPad =
+    settings.paragraphSpacing === "tight"
+      ? 1
+      : settings.paragraphSpacing === "compact"
+      ? 2
+      : settings.paragraphSpacing === "loose"
+      ? 5
+      : settings.paragraphSpacing === "wide"
+      ? 7
+      : 3
+  const paperTextColor = isPaperThemeDisablingAmbient(settings)
+    ? (resolvePaperThemePalette(settings).text as Color)
+    : undefined
 
   const resolvedFont = useMemo(() => {
     if (fontName) {
@@ -494,9 +530,10 @@ function NovelChunkTextView(props: {
         font={resolvedFont}
         fontWeight={settings.fontWeight}
         lineSpacing={lineSpacing}
+        foregroundStyle={paperTextColor}
         multilineTextAlignment="leading"
         textSelection={true}
-        padding={{ horizontal: 16, vertical: 3 }}
+        padding={{ horizontal: horizontalPad, vertical: verticalPad }}
         frame={{ maxWidth: "infinity", alignment: "leading" }}
         styledText={{ content: styledContent } as any}
       />
@@ -508,9 +545,10 @@ function NovelChunkTextView(props: {
       font={resolvedFont}
       fontWeight={settings.fontWeight}
       lineSpacing={lineSpacing}
+      foregroundStyle={paperTextColor}
       multilineTextAlignment="leading"
       textSelection={true}
-      padding={{ horizontal: 16, vertical: 3 }}
+      padding={{ horizontal: horizontalPad, vertical: verticalPad }}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
     >
       {plainFormattedText}
@@ -892,40 +930,12 @@ export function buildVerticalHtml(
   /** 续读锚点：正文版本 + 段内偏移 + 文本锚点，正文/排版变化后按片段安全恢复 */
   readingAnchor?: { chunkId?: string | null; page?: number; offset?: number; quote?: string } | null
 ): string {
-  let fontFamily = "-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif"
-  if (settings.fontId === "songti") {
-    fontFamily = "ui-serif, 'Songti SC', 'Source Han Serif SC', serif"
-  } else if (settings.fontId === "kaiti") {
-    fontFamily = "'Kaiti SC', 'STKaiti', serif"
-  } else if (settings.fontId === "yuanti") {
-    fontFamily = "'Yuanti SC', 'STYuan', sans-serif"
-  } else if (settings.fontId === "hiragino_mincho") {
-    fontFamily = "'Hiragino Mincho ProN', 'HiraMinProN-W3', serif"
-  } else if (settings.fontId === "hiragino_maru") {
-    fontFamily = "'Hiragino Maru Gothic ProN', 'HiraMaruProN-W4', sans-serif"
-  } else if (settings.fontId === "hiragino_sans") {
-    fontFamily = "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', sans-serif"
-  } else {
-    const fontName = resolveFontName(settings.fontId, settings.customFontPostscriptName)
-    if (fontName) {
-      fontFamily = `"${fontName}", -apple-system, BlinkMacSystemFont, sans-serif`
-    }
-  }
-
-  const weightMap: Record<string, string> = {
-    ultraLight: "100",
-    thin: "200",
-    light: "300",
-    regular: "400",
-    medium: "500",
-    semibold: "600",
-    bold: "700",
-    heavy: "800",
-    black: "900",
-  }
-  const fontWeight = weightMap[settings.fontWeight] || "400"
-  const lineSpacing = calculateLineSpacing(settings.fontSize, settings.lineSpacingLevel)
-  const lineHeight = ((settings.fontSize + lineSpacing) / settings.fontSize).toFixed(2)
+  const tp = buildTypographyPayload(settings, { includeCustomBgDataUrl: true })
+  const effectiveAmbientActive = Boolean(ambientActive && !tp.paperActive)
+  const hasCustomBgImage = tp.customBgActive && Boolean(tp.customBgDataUrl)
+  const fontFamily = tp.fontFamily
+  const fontWeight = tp.fontWeight
+  const lineHeight = tp.lineHeight
 
   const themeCssVars = `
   :root {
@@ -935,6 +945,18 @@ export function buildVerticalHtml(
     --secondary-text-color: #8E8E93;
     --divider-color: rgba(128, 128, 128, 0.2);
     --accent-color: #007AFF;
+    --card-bg: rgba(255, 255, 255, 0.72);
+    --card-border: rgba(0, 0, 0, 0.04);
+    --glass-shadow: ${WEB_GLASS_SHADOW.light};
+    --novel-letter-spacing-v: ${tp.letterSpacingV};
+    --novel-paragraph-gap-v: ${tp.paragraphGapV};
+    --novel-empty-line-v: ${tp.emptyLineV};
+    --novel-side-padding: ${tp.sidePadding};
+    --novel-strong-weight: ${tp.strongWeight};
+    --novel-chapter-soft-weight: ${tp.chapterSoftWeight};
+    --novel-chapter-classic-weight: ${tp.chapterClassicWeight};
+    --novel-chapter-strong-weight: ${tp.chapterStrongWeight};
+    --novel-header-title-weight: ${tp.headerTitleWeight};
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -943,8 +965,30 @@ export function buildVerticalHtml(
       --secondary-text-color: #98989D;
       --divider-color: rgba(255, 255, 255, 0.15);
       --accent-color: #0A84FF;
+      --card-bg: rgba(36, 36, 38, 0.72);
+      --card-border: rgba(255, 255, 255, 0.12);
+      --glass-shadow: ${WEB_GLASS_SHADOW.dark};
     }
+  }${
+    tp.paperActive && tp.paperVars
+      ? `
+  :root {
+    --bg-color: ${tp.paperVars.bg};
+    --text-color: ${tp.paperVars.text};
+    --secondary-text-color: ${tp.paperVars.secondary};
+    --divider-color: ${tp.paperVars.divider};
+    --accent-color: ${tp.paperVars.accent};
+    --card-bg: ${tp.paperVars.cardBg};
+    --card-border: ${tp.paperVars.cardBorder};
+    --glass-shadow: ${tp.paperVars.glassShadow};
   }`
+      : ""
+  }`
+
+  const paperBgImg = hasCustomBgImage ? `url("${tp.customBgDataUrl}")` : "none"
+  const paperBgSize = tp.customBgFit === "repeat" ? "auto" : "cover"
+  const paperBgRepeat = tp.customBgFit === "repeat" ? "repeat" : "no-repeat"
+  const paperBlurFilter = tp.customBgBlurPx > 0 ? `blur(${tp.customBgBlurPx}px)` : "none"
 
   const bodyHtmlParts: string[] = []
   let currentPage = 1
@@ -986,17 +1030,13 @@ export function buildVerticalHtml(
         `<div id="${chunk.id}" class="page-divider" data-page="${currentPage}" data-chunk-id="${chunk.id}"><button class="jump-btn" onclick="handleJumpToPage(${chunk.page ?? 1})">📄 跳转至第 ${chunk.page ?? 1} 页 →</button></div>`
       )
     } else if (chunk.type === "text") {
-      const paragraphs = (chunk.text || "").split("\n")
-      const pParts: string[] = []
-      for (const p of paragraphs) {
-        if (p.replace(/[\s\u3000]/g, "").length === 0) {
-          pParts.push('<div class="empty-line"></div>')
-        } else {
-          pParts.push(`<p class="paragraph">${formatPixivRubyToHtml(p)}</p>`)
-        }
-      }
+      const renderedParagraphs = renderNovelParagraphsHtml(
+        chunk.text || "",
+        formatPixivRubyToHtml,
+        true
+      )
       bodyHtmlParts.push(
-        `<div id="${chunk.id}" class="text-chunk-block" data-page="${currentPage}" data-chunk-id="${chunk.id}">${pParts.join("\n")}</div>`
+        `<div id="${chunk.id}" class="text-chunk-block" data-page="${currentPage}" data-chunk-id="${chunk.id}">${renderedParagraphs}</div>`
       )
     }
   }
@@ -1033,8 +1073,37 @@ ${themeCssVars}
     z-index: -9999;
     pointer-events: none;
     background: ${ambientBgCss || "transparent"};
-    opacity: ${ambientActive ? 1 : 0};
+    opacity: ${effectiveAmbientActive ? 1 : 0};
     transition: background 0.4s ease, opacity 0.4s ease;
+  }
+  .paper-bg-layer {
+    position: fixed;
+    top: -24px;
+    left: -24px;
+    right: -24px;
+    bottom: -24px;
+    z-index: -9998;
+    pointer-events: none;
+    background-image: ${paperBgImg};
+    background-size: ${paperBgSize};
+    background-repeat: ${paperBgRepeat};
+    background-position: center center;
+    filter: ${paperBlurFilter};
+    -webkit-filter: ${paperBlurFilter};
+    opacity: ${hasCustomBgImage ? 1 : 0};
+    transition: opacity 0.25s ease;
+  }
+  .paper-bg-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: -9997;
+    pointer-events: none;
+    background: ${hasCustomBgImage ? tp.customBgOverlayCss : "transparent"};
+    opacity: ${hasCustomBgImage ? 1 : 0};
+    transition: background 0.2s ease, opacity 0.25s ease;
   }
   html, body {
     margin: 0;
@@ -1042,14 +1111,14 @@ ${themeCssVars}
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: ${ambientActive ? "transparent !important" : "var(--bg-color)"};
+    background: ${effectiveAmbientActive || hasCustomBgImage ? "transparent !important" : "var(--bg-color)"};
     color: var(--text-color);
   }
   .vertical-container {
     width: 100%;
     height: 100%;
     min-height: 100%;
-    padding: 24px 20px;
+    padding: 24px max(var(--novel-side-padding, 20px), env(safe-area-inset-left));
     overflow-x: auto;
     overflow-y: hidden;
     -webkit-overflow-scrolling: touch;
@@ -1058,26 +1127,42 @@ ${themeCssVars}
     text-orientation: mixed;
     -webkit-text-orientation: mixed;
     font-family: ${fontFamily};
-    font-size: ${settings.fontSize}px;
+    font-size: ${tp.fontSize}px;
     font-weight: ${fontWeight};
     line-height: ${lineHeight};
-    letter-spacing: 0.06em;
+    letter-spacing: var(--novel-letter-spacing-v, 0.06em);
     display: inline-block;
   }
   .text-chunk-block {
     display: inline-block;
   }
   .paragraph {
-    margin: 0 10px;
+    margin: 0 var(--novel-paragraph-gap-v, 10px);
     white-space: pre-wrap;
     line-break: strict;
     overflow-wrap: break-word;
     word-break: normal;
   }
+  body[data-indent="one"] .paragraph {
+    text-indent: 1em;
+  }
+  body[data-indent="two"] .paragraph {
+    text-indent: 2em;
+  }
+  body[data-indent="four"] .paragraph {
+    text-indent: 4em;
+  }
+  .tcy {
+    -webkit-text-combine: horizontal;
+    text-combine-upright: all;
+  }
   .empty-line {
-    width: 14px;
+    width: var(--novel-empty-line-v, 14px);
     height: 100%;
     display: inline-block;
+  }
+  body[data-empty-lines="collapse"] .empty-line-extra {
+    display: none;
   }
   .chapter-block {
     margin: 0 24px;
@@ -1093,8 +1178,37 @@ ${themeCssVars}
   .chapter-title {
     margin: 0;
     font-size: 1.25em;
-    font-weight: bold;
+    font-weight: var(--novel-chapter-classic-weight, 700);
     color: var(--text-color);
+  }
+  .chapter-title strong {
+    font-weight: var(--novel-chapter-strong-weight, 800);
+  }
+  body[data-chapter-style="centered"] .chapter-block {
+    margin: 0 30px;
+    border-left: none;
+    padding: 0 8px;
+    text-align: center;
+  }
+  body[data-chapter-style="centered"] .chapter-tag {
+    display: none;
+  }
+  body[data-chapter-style="centered"] .chapter-title {
+    font-size: 1.24em;
+    font-weight: var(--novel-chapter-soft-weight, 600);
+    letter-spacing: 0.08em;
+  }
+  body[data-chapter-style="minimal"] .chapter-block {
+    margin: 0 26px;
+    border-left: none;
+    padding-left: 0;
+  }
+  body[data-chapter-style="minimal"] .chapter-tag {
+    display: none;
+  }
+  body[data-chapter-style="minimal"] .chapter-title {
+    font-size: 1.22em;
+    font-weight: var(--novel-chapter-soft-weight, 600);
   }
   .page-divider {
     margin: 0 20px;
@@ -1185,7 +1299,7 @@ ${themeCssVars}
     font-size: 0.55em;
     color: var(--secondary-text-color);
   }
-  strong { font-weight: 700; }
+  strong { font-weight: var(--novel-strong-weight, 700); }
   em { font-style: italic; }
   .novel-emphasis {
     text-emphasis-style: filled sesame;
@@ -1200,8 +1314,10 @@ ${themeCssVars}
 ${NOVEL_READER_RUNTIME_CSS}
 </style>
 </head>
-<body>
+<body data-indent="${tp.indentMode}" data-empty-lines="${tp.emptyLineMode}" data-chapter-style="${tp.chapterStyle}" data-paper-active="${tp.paperActive ? "1" : "0"}">
   <div id="ambient-bg-layer" class="ambient-bg-layer"></div>
+  <div id="paper-bg-layer" class="paper-bg-layer" data-active="${hasCustomBgImage ? "1" : "0"}" data-has-image="${hasCustomBgImage ? "1" : "0"}"></div>
+  <div id="paper-bg-overlay" class="paper-bg-overlay"></div>
   <div class="vertical-container">
     <div id="novel-start-anchor" style="width: 1px; height: 100%; display: inline-block; visibility: hidden; margin: 0; padding: 0;"></div>
     ${bodyHtmlParts.join("\n")}
@@ -1212,36 +1328,118 @@ ${NOVEL_READER_RUNTIME_JS}
     var runtimeAnchor = ${safeRuntimeAnchor};
     var targetPage = ${safeTargetPage};
 
+    window.__appliedCustomBgKey = ${JSON.stringify(tp.customBgKey)};
+
     window.updateAmbientBackground = function(bgCss, enabled) {
       var layer = document.getElementById("ambient-bg-layer");
-      if (layer) {
-        if (enabled && bgCss) {
-          layer.style.background = bgCss;
-          layer.style.opacity = "1";
-          document.documentElement.style.setProperty("background-color", "transparent", "important");
-          document.body.style.setProperty("background-color", "transparent", "important");
-        } else {
-          layer.style.opacity = "0";
-          document.documentElement.style.setProperty("background-color", "var(--bg-color)", "important");
-          document.body.style.setProperty("background-color", "var(--bg-color)", "important");
-        }
+      var paperActive = document.body && document.body.dataset && document.body.dataset.paperActive === "1";
+      if (!layer) return;
+      if (!paperActive && enabled && bgCss) {
+        layer.style.background = bgCss;
+        layer.style.opacity = "1";
+        document.documentElement.style.setProperty("background-color", "transparent", "important");
+        document.body.style.setProperty("background-color", "transparent", "important");
+      } else {
+        layer.style.opacity = "0";
+        var hasCustomImg = false;
+        var paperLayer = document.getElementById("paper-bg-layer");
+        if (paperLayer && (paperLayer.dataset.active === "1" || paperLayer.style.opacity === "1")) hasCustomImg = true;
+        var bgTarget = hasCustomImg ? "transparent" : "var(--bg-color)";
+        document.documentElement.style.setProperty("background-color", bgTarget, "important");
+        document.body.style.setProperty("background-color", bgTarget, "important");
       }
     };
 
     window.applyTypography = function(config) {
       if (!config) return;
+      var root = document.documentElement;
       var container = document.querySelector(".vertical-container");
-      if (config.fontFamily && container) {
-        container.style.fontFamily = config.fontFamily;
+      if (container) {
+        if (config.fontFamily) container.style.fontFamily = config.fontFamily;
+        if (config.fontSize) container.style.fontSize = config.fontSize + "px";
+        if (config.fontWeight) container.style.fontWeight = config.fontWeight;
+        if (config.lineHeight) container.style.lineHeight = config.lineHeight;
       }
-      if (config.fontSize && container) {
-        container.style.fontSize = config.fontSize + "px";
+      if (config.letterSpacingV) root.style.setProperty("--novel-letter-spacing-v", config.letterSpacingV);
+      if (config.paragraphGapV) root.style.setProperty("--novel-paragraph-gap-v", config.paragraphGapV);
+      if (config.emptyLineV) root.style.setProperty("--novel-empty-line-v", config.emptyLineV);
+      if (config.sidePadding) root.style.setProperty("--novel-side-padding", config.sidePadding);
+      if (config.strongWeight) root.style.setProperty("--novel-strong-weight", config.strongWeight);
+      if (config.chapterSoftWeight) root.style.setProperty("--novel-chapter-soft-weight", config.chapterSoftWeight);
+      if (config.chapterClassicWeight) root.style.setProperty("--novel-chapter-classic-weight", config.chapterClassicWeight);
+      if (config.chapterStrongWeight) root.style.setProperty("--novel-chapter-strong-weight", config.chapterStrongWeight);
+      if (config.headerTitleWeight) root.style.setProperty("--novel-header-title-weight", config.headerTitleWeight);
+
+      if (document.body && document.body.dataset) {
+        if (config.indentMode) document.body.dataset.indent = config.indentMode;
+        if (config.emptyLineMode) document.body.dataset.emptyLines = config.emptyLineMode;
+        if (config.chapterStyle) document.body.dataset.chapterStyle = config.chapterStyle;
+        document.body.dataset.paperActive = config.paperActive ? "1" : "0";
       }
-      if (config.fontWeight && container) {
-        container.style.fontWeight = config.fontWeight;
+
+      var paperVarKeys = [
+        ["--bg-color", "bg"],
+        ["--text-color", "text"],
+        ["--secondary-text-color", "secondary"],
+        ["--divider-color", "divider"],
+        ["--accent-color", "accent"],
+        ["--card-bg", "cardBg"],
+        ["--card-border", "cardBorder"],
+        ["--glass-shadow", "glassShadow"]
+      ];
+      if (config.paperActive && config.paperVars) {
+        for (var i = 0; i < paperVarKeys.length; i++) {
+          root.style.setProperty(paperVarKeys[i][0], config.paperVars[paperVarKeys[i][1]]);
+        }
+        var amb = document.getElementById("ambient-bg-layer");
+        if (amb) amb.style.opacity = "0";
+      } else {
+        for (var j = 0; j < paperVarKeys.length; j++) {
+          root.style.removeProperty(paperVarKeys[j][0]);
+        }
       }
-      if (config.lineHeight && container) {
-        container.style.lineHeight = config.lineHeight;
+
+      var paperLayer = document.getElementById("paper-bg-layer");
+      var paperOverlay = document.getElementById("paper-bg-overlay");
+      if (paperLayer && paperOverlay) {
+        if (config.customBgActive) {
+          if (typeof config.customBgDataUrl === "string" && config.customBgDataUrl.length > 0) {
+            paperLayer.style.backgroundImage = 'url("' + config.customBgDataUrl + '")';
+            paperLayer.dataset.hasImage = "1";
+            window.__appliedCustomBgKey = config.customBgKey || "";
+          } else if (config.customBgDataUrl === null) {
+            paperLayer.style.backgroundImage = "none";
+            paperLayer.dataset.hasImage = "0";
+            window.__appliedCustomBgKey = "";
+          }
+          var hasImg =
+            paperLayer.dataset.hasImage === "1" ||
+            (paperLayer.style.backgroundImage && paperLayer.style.backgroundImage !== "none");
+          paperLayer.style.backgroundSize = config.customBgFit === "repeat" ? "auto" : "cover";
+          paperLayer.style.backgroundRepeat = config.customBgFit === "repeat" ? "repeat" : "no-repeat";
+          var blurVal = (config.customBgBlurPx && config.customBgBlurPx > 0) ? ("blur(" + config.customBgBlurPx + "px)") : "none";
+          paperLayer.style.filter = blurVal;
+          paperLayer.style.webkitFilter = blurVal;
+          paperLayer.style.opacity = hasImg ? "1" : "0";
+          paperLayer.dataset.active = hasImg ? "1" : "0";
+          paperOverlay.style.background = hasImg ? (config.customBgOverlayCss || "transparent") : "transparent";
+          paperOverlay.style.opacity = hasImg ? "1" : "0";
+          if (hasImg) {
+            document.documentElement.style.setProperty("background-color", "transparent", "important");
+            document.body.style.setProperty("background-color", "transparent", "important");
+          } else {
+            document.documentElement.style.setProperty("background-color", "var(--bg-color)", "important");
+            document.body.style.setProperty("background-color", "var(--bg-color)", "important");
+          }
+        } else {
+          paperLayer.style.opacity = "0";
+          paperLayer.dataset.active = "0";
+          paperOverlay.style.opacity = "0";
+          if (config.paperActive) {
+            document.documentElement.style.setProperty("background-color", "var(--bg-color)", "important");
+            document.body.style.setProperty("background-color", "var(--bg-color)", "important");
+          }
+        }
       }
     };
 
@@ -1683,7 +1881,7 @@ function NovelVerticalReaderView(props: {
   }, [controller, props.controllerSink])
 
   const isDark = useEffectiveIsDark()
-  const ambientActive = ambientEnabled && !!ambientPalette
+  const ambientActive = Boolean(ambientEnabled && !isPaperThemeDisablingAmbient(settings) && ambientPalette)
   const ambientBgCss = generateAmbientBackgroundCss(
     ambientPalette,
     ambientAlgorithm ?? "classic",
@@ -1751,12 +1949,7 @@ function NovelVerticalReaderView(props: {
       readerAliveRef.current = false
       htmlGenerationRef.current += 1
       readyGenerationRef.current = 0
-      try {
-        void Promise.resolve(controllerRef.current?.stopLoading?.()).catch(() => {})
-      } catch {}
-      try {
-        controllerRef.current?.dispose()
-      } catch {}
+      disposeNovelWebViewController(controllerRef.current)
     }
   }, [])
 
@@ -1819,6 +2012,9 @@ function NovelVerticalReaderView(props: {
 
   }, [])
 
+  const hasLoadedRef = useRef(false)
+  const lastAppliedPaperBgKeyRef = useRef<string>("")
+
   // 作品/正文变更才重建文档，首帧仍使用本次渲染的环境光快照。
   useEffect(() => {
     const generation = ++htmlGenerationRef.current
@@ -1836,16 +2032,27 @@ function NovelVerticalReaderView(props: {
       ambientBgCss,
       readingAnchor
     )
+    lastAppliedPaperBgKeyRef.current = resolvePaperBgKey(settings)
 
-    void (async () => {
-      const loaded = await ctrl.loadHTML(html)
-      // loadHTML 被替代/取消时返回 false；旧代次和卸载后的完成不能开闸。
-      if (!loaded || !readerAliveRef.current || generation !== htmlGenerationRef.current) return
-      readyGenerationRef.current = generation
-      syncAmbient()
-      replayLoadedImages()
-      void ctrl.evaluateJavaScript(buildNovelTranslationPatchScript(translationRef.current, currentChunkIdRef.current)).catch(() => {})
-    })().catch(() => {})
+    const startLoad = () => {
+      void (async () => {
+        if (!readerAliveRef.current || generation !== htmlGenerationRef.current) return
+        const loaded = await ctrl.loadHTML(html)
+        // loadHTML 被替代/取消时返回 false；旧代次和卸载后的完成不能开闸。
+        if (!loaded || !readerAliveRef.current || generation !== htmlGenerationRef.current) return
+        readyGenerationRef.current = generation
+        syncAmbient()
+        replayLoadedImages()
+        void ctrl.evaluateJavaScript(buildNovelTranslationPatchScript(translationRef.current, currentChunkIdRef.current)).catch(() => {})
+      })().catch(() => {})
+    }
+
+    if (hasLoadedRef.current) {
+      startLoad()
+    } else {
+      hasLoadedRef.current = true
+      runAfterNovelWebViewRelease(startLoad)
+    }
 
     return () => {
       if (generation === htmlGenerationRef.current) {
@@ -1866,55 +2073,25 @@ function NovelVerticalReaderView(props: {
     syncAmbient()
   }, [ambientPalette, ambientAlgorithm, isDark, ambientActive])
 
-  // 实时响应字体、字号、字重、行距变更（0ms 毫秒级即时生效）
+  // 实时响应字体、字号、字重、行距、纸面主题与背景图变更（0ms 毫秒级即时生效）
   useEffect(() => {
     const ctrl = controllerRef.current
     if (!ctrl) return
 
-    let fontFamily = "-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif"
-    if (settings.fontId === "songti") {
-      fontFamily = "ui-serif, 'Songti SC', 'Source Han Serif SC', serif"
-    } else if (settings.fontId === "kaiti") {
-      fontFamily = "'Kaiti SC', 'STKaiti', serif"
-    } else if (settings.fontId === "yuanti") {
-      fontFamily = "'Yuanti SC', 'STYuan', sans-serif"
-    } else if (settings.fontId === "hiragino_mincho") {
-      fontFamily = "'Hiragino Mincho ProN', 'HiraMinProN-W3', serif"
-    } else if (settings.fontId === "hiragino_maru") {
-      fontFamily = "'Hiragino Maru Gothic ProN', 'HiraMaruProN-W4', sans-serif"
-    } else if (settings.fontId === "hiragino_sans") {
-      fontFamily = "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', sans-serif"
-    } else {
-      const fontName = resolveFontName(settings.fontId, settings.customFontPostscriptName)
-      if (fontName) {
-        fontFamily = `"${fontName}", -apple-system, BlinkMacSystemFont, sans-serif`
-      }
+    const nextBgKey = resolvePaperBgKey(settings)
+    const needBgDataUrl = nextBgKey !== lastAppliedPaperBgKeyRef.current
+    const payload = buildTypographyPayload(settings, {
+      includeCustomBgDataUrl: needBgDataUrl,
+    })
+    if (needBgDataUrl) {
+      lastAppliedPaperBgKeyRef.current = nextBgKey
     }
 
-    const weightMap: Record<string, string> = {
-      ultraLight: "100",
-      thin: "200",
-      light: "300",
-      regular: "400",
-      medium: "500",
-      semibold: "600",
-      bold: "700",
-      heavy: "800",
-      black: "900",
-    }
-    const fontWeight = weightMap[settings.fontWeight] || "400"
-    const lineSpacing = calculateLineSpacing(settings.fontSize, settings.lineSpacingLevel)
-    const lineHeight = ((settings.fontSize + lineSpacing) / settings.fontSize).toFixed(2)
-
-    const script = `if (window.applyTypography) { window.applyTypography(${JSON.stringify({
-      fontFamily,
-      fontSize: settings.fontSize,
-      fontWeight,
-      lineHeight,
-    })}); }`
+    const script = `if (window.applyTypography) { window.applyTypography(${JSON.stringify(payload)}); }`
 
     void ctrl.evaluateJavaScript(script).catch(() => {})
-  }, [settings])
+    syncAmbient()
+  }, [settings, syncAmbient])
 
   const commitLoadedImage = useCallback(
     (

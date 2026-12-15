@@ -203,8 +203,21 @@ function createHarness(options = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText
 
+  const shadowExports = loadTsModule("Pix-Scripting/src/ui/components/shadow.ts")
+  const realReaderSettings = loadTsModule("Pix-Scripting/src/store/novelReaderSettings.ts", {
+    "./dataDirectory": offlineDataDirectory,
+    "./safeFile": offlineSafeFile,
+    "../assets/wereadPaperYellow": loadTsModule("Pix-Scripting/src/assets/wereadPaperYellow.ts"),
+  }, { FileManager: offlineFileManagerStub })
+  const readerSharedExports = loadTsModule("Pix-Scripting/src/ui/novelReaderShared.ts", {
+    "../store/novelReaderSettings": realReaderSettings,
+    "./components/shadow": shadowExports,
+  })
+
   const globals = {
-    ...loadTsModule("Pix-Scripting/src/ui/components/shadow.ts"),
+    ...shadowExports,
+    ...realReaderSettings,
+    ...readerSharedExports,
     ...readerExports,
     ...anchorExports,
     ...runtimeExports,
@@ -671,7 +684,7 @@ test("沉浸阅读器横竖排 CSS 与 applyImageToDom XSS 转义及脚本可解
     assert.ok(html)
 
     if (direction === "horizontal") {
-      assert.match(html, /max-width:\s*760px/)
+      assert.match(html, /max-width:\s*var\(--novel-content-max-width/)
       assert.match(html, /white-space:\s*pre-wrap/)
     } else {
       assert.match(html, /text-orientation:\s*mixed/)

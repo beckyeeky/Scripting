@@ -215,8 +215,20 @@ function mountImmersive(input) {
     addScriptMessageHandler: async (name, fn) => { handlers[name] = fn },
     dispose() {},
   }
+  const shadowExports = loadTsModule("Pix-Scripting/src/ui/components/shadow.ts")
+  const realReaderSettings = loadTsModule("Pix-Scripting/src/store/novelReaderSettings.ts", {
+    "./dataDirectory": { migrateLocalToCloudIfNeeded() {}, pixivNovelReaderDirectory: () => "/tmp/pix-offline-wiring-reader" },
+    "./safeFile": { recoverFile() {}, writeTextSafely() {} },
+    "../assets/wereadPaperYellow": loadTsModule("Pix-Scripting/src/assets/wereadPaperYellow.ts"),
+  }, { FileManager })
+  const readerSharedExports = loadTsModule("Pix-Scripting/src/ui/novelReaderShared.ts", {
+    "../store/novelReaderSettings": realReaderSettings,
+    "./components/shadow": shadowExports,
+  })
   const globals = {
-    ...loadTsModule("Pix-Scripting/src/ui/components/shadow.ts"),
+    ...shadowExports,
+    ...realReaderSettings,
+    ...readerSharedExports,
     ...readerExports,
     ...anchorExports,
     ...runtimeExports,

@@ -1,5 +1,13 @@
 # 项目交接
 
+## 2026-12-15：合并上游 1.8.52 与小说两层入口重构（本地已提交，未推送）
+
+- 已将 `main` 快进至 `upstream/main`（`cb62fa7`，Pix-Scripting 1.8.52），合并合入 `feature/pixivreader-port` 并在本地完成合并提交，保留 PixivReader 双引擎阅读（`NovelReader.tsx`、`NovelImmersiveReader.tsx`）、AI 翻译、离线书库、目录/检索、EPUB/TXT 导出、跨设备同步、Grok OAuth 与 8,000+ 字筛选等既有能力；包元数据与 `Release/Pix-Scripting.scripting` 维持 `1.8.38.5`（`remoteResource.url` 指向 `feature/pixivreader-port`），待推送后由 CI 自动递增发布 `1.8.52.1`。
+- 移植上游 1.8.39–1.8.52 改动：首次启动权限引导（`src/platform/permissions.ts`、`PermissionGateView.tsx`、`PermissionGuideSheet.tsx`）与 `DownloadTaskManager` 延迟初始化（移至 `bootstrapStorage()`）；`SheetScaffold` 及评论表情弹窗深浅色跟随；`ConnectionRow`/`NovelAuthorCard` `GeometryReader` 测量缩略图与 `hideNovels`；`NovelDetail` 缓存优先加载；升级 `NovelTypographySheet` 与 `novelReaderSettings`（7 档字重、行高比、5 档间距/边距、版心宽度、对齐、首行缩进、空行与章节样式、纸张主题 `weread_paper` 及 `src/assets/wereadPaperYellow.ts`、自定义背景图，并保留 `多页小说` 与 `翻译目标语言`）；保留并增强 `novelReaderShared.ts` WebView 释放门控与字符规范化，移除未使用的 `NovelReaderEngine.tsx` 与 `novelHtmlBuilder.ts`。
+- 重构小说阅读为两层结构：第一层在 `NovelDetail` 直接内嵌作者作品与相关推荐（导出自 `NovelInfoSheet.tsx` 的 `NovelAuthorCard` 与 `RelatedNovelsSection`），移除多余 `NovelInfoSheet` 弹窗、独立信息入口按钮及悬浮信息按钮；第二层为正文阅读器，返回按钮改为“作品详情”，目录/检索悬浮按钮仅在正文层（`readingBody && text`）展示。
+- 桌面回归：本地合并提交后运行 `npm test`（248/248 通过）、`node scripts/syntax-check.cjs`（210 个 TS/TSX 文件 0 语法错误）、`git diff --check`（无空白错误）。
+- 待实机在 iPhone/iPad 验收：权限引导弹窗拒绝/授权门控、`weread_paper` 纸张纹理与自定义背景图渲染、小说详情与正文两层切换交互、`novelReaderShared` WebView 释放门控、以及 `SheetScaffold` 与评论表情弹窗深浅色切换表现。
+
 ## 2026-12-05 性能与小说阅读入口
 
 合入图片缓存、比例测量、氛围取色、历史存储、黑名单与按 ID 订阅优化。小说详情默认展示概览，支持查看翻译状态、开始或继续阅读。

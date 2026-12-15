@@ -99,12 +99,28 @@ function loadImmersiveReader() {
     parseNovelToChunks: (text) => [{ id: "chunk-1", type: "text", text, page: 1 }],
     buildNovelTranslationPatchScript: () => "",
   }
+  const realReaderSettings = loadModule("Pix-Scripting/src/store/novelReaderSettings.ts", {
+    "./dataDirectory": offlineDataDirectory,
+    "./safeFile": offlineSafeFile,
+    "../assets/wereadPaperYellow": loadModule("Pix-Scripting/src/assets/wereadPaperYellow.ts"),
+  }, { FileManager: offlineFileManagerStub })
   const settingsStub = {
+    ...realReaderSettings,
     calculateLineSpacing: () => 6,
-    loadNovelReaderSettings: () => ({ fontSize: 17, layoutDirection: "horizontal" }),
+    loadNovelReaderSettings: () => ({
+      fontSize: 17,
+      layoutDirection: "horizontal",
+      fontWeight: "regular",
+      lineHeightRatio: 1.65,
+      paperTheme: "default",
+    }),
     onNovelReaderSettingsChanged: () => () => {},
     resolveFontName: () => "PingFang SC",
   }
+  const novelReaderShared = loadModule("Pix-Scripting/src/ui/novelReaderShared.ts", {
+    "../store/novelReaderSettings": settingsStub,
+    "./components/shadow": loadModule("Pix-Scripting/src/ui/components/shadow.ts"),
+  })
   return loadModule("Pix-Scripting/src/ui/NovelImmersiveReader.tsx", {
     scripting: scriptingStub,
     "./components/shadow": loadModule("Pix-Scripting/src/ui/components/shadow.ts"),
@@ -121,6 +137,7 @@ function loadImmersiveReader() {
     "./NovelOutlineSearchSheet": { NovelOutlineSearchSheet: () => null },
     "./components/PrivacyShield": { PrivacyShield: () => null },
     "./NovelReader": novelReaderStub,
+    "./novelReaderShared": novelReaderShared,
     "../store/novelProgress": { getNovelProgress: () => null, recordNovelProgress: () => {} },
     "../store/novelAnchor": anchorModule,
     "../store/novelOfflineLibrary": offlineLibrary,

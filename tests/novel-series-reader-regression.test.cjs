@@ -78,7 +78,17 @@ function immersiveHarness(direction) {
     "./safeFile": offlineSafeFile,
     "./novelAnchor": anchorModule,
   }, { FileManager: offlineFileManager })
-  const globals = { ...load("Pix-Scripting/src/ui/components/shadow.ts"), ...reader, ...anchorModule, ...runtimeModule, ...offlineLibrary,
+  const shadowModule = load("Pix-Scripting/src/ui/components/shadow.ts")
+  const realReaderSettings = load("Pix-Scripting/src/store/novelReaderSettings.ts", {
+    "./dataDirectory": offlineDataDirectory,
+    "./safeFile": offlineSafeFile,
+    "../assets/wereadPaperYellow": load("Pix-Scripting/src/assets/wereadPaperYellow.ts"),
+  }, { FileManager: offlineFileManager })
+  const readerShared = load("Pix-Scripting/src/ui/novelReaderShared.ts", {
+    "../store/novelReaderSettings": realReaderSettings,
+    "./components/shadow": shadowModule,
+  })
+  const globals = { ...shadowModule, ...realReaderSettings, ...readerShared, ...reader, ...anchorModule, ...runtimeModule, ...offlineLibrary,
     useState: initial => [typeof initial === "function" ? initial() : initial, () => {}],
     useRef: value => ({ current: value }), useMemo: fn => fn(), useCallback: fn => fn,
     useEffect: fn => { effects.push(fn) },

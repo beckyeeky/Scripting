@@ -913,6 +913,12 @@ test("App 真正进后台时暂停，回前台恢复；脚本最小化时不提�
       },
     },
     "./src/ui/appRoot": { RootView() {} },
+    "./src/ui/components/PermissionGuideSheet": { PermissionGuidePresenter() {} },
+    "./src/platform/permissions": {
+      hasCompletedPermissionGuide: () => true,
+      markPermissionGuideCompleted() {},
+      requestAllScriptPermissions: async () => ["fileSystem"],
+    },
     "./src/bootstrap": { bootstrapStorage: async () => {}, cleanupAppResources() {},
       flushAllCaches() {}, seedIfRoute() {}, startBackgroundServices() {} },
     "./src/store/crossDeviceSync": { triggerFullResumeSync() {} },

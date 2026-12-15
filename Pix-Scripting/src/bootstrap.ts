@@ -11,6 +11,7 @@ import { populateWidgetPool, seedIllustFromWidgetPool, seedPixivisionFromWidgetP
 import { normalizeRoute } from "./store/routeNavigation"
 import { abortAllAITasks } from "./api/aiService"
 import { pauseAllNovelTranslations } from "./store/novelTranslation"
+import { DownloadTaskManager } from "./downloader/downloadTaskManager"
 
 let stopSyncScheduler: (() => void) | null = null
 let widgetWarmupTimer: any = null
@@ -33,6 +34,8 @@ export function seedIfRoute(route?: string | null) {
 }
 
 export async function bootstrapStorage() {
+  DownloadTaskManager.initialize()
+
   const storageTasks = [
     { name: "history", task: prepareHistoryStorage() },
     { name: "settings", task: prepareSettingsStorage() },
