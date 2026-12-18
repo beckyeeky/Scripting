@@ -317,7 +317,7 @@ export default function App(): React.JSX.Element {
 
     void (async () => {
       await bootstrapStorage()
-      startBackgroundServices()
+      startBackgroundServices({ preloadHistory: false })
       setLoggedIn(session.isAuthenticated)
       setBootstrapped(true)
     })()

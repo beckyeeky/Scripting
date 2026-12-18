@@ -1,3 +1,4 @@
+import { createImageQueue } from "./novelImageQueue"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Pressable, StyleSheet, Text, View } from "react-native"
 import {
@@ -114,7 +115,7 @@ function loadStoredReaderTheme(): NovelReaderThemeId {
   return "system"
 }
 
-export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>) {
+export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }> & { focused?: boolean }) {
   const { isDark, colors, accent } = useAppTheme()
   const insets = useSafeInsets()
   const nav = useAppNav()
@@ -125,7 +126,7 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
   const currentChunkIdRef = useRef<string | null>(
     props.initialChunkId ?? getNovelProgress(props.novelId)?.chunkId ?? null,
   )
-  const currentChunkIdxRef = useRef<number>(0)
+  const currentChunkIdxRef = useRef<number | null>(null)
   // novelImmersiveReaderEnabled 在 AppSettings（设置页「小说沉浸阅读模式」），默认开启时才隐藏上下栏
   const immersiveReaderRef = useRef<boolean>(loadSettings().novelImmersiveReaderEnabled)
   const [showHud, setShowHud] = useState<boolean>(
@@ -295,19 +296,24 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
       }
     >
   >({})
+  const previousImages = useRef(props.textEmbeddedImages)
   const activeNovelRef = useRef(props.novelId)
   if (activeNovelRef.current !== props.novelId) {
+    currentChunkIdRef.current = initialJump?.chunkId ?? null
+    currentChunkIdxRef.current = null
     activeNovelRef.current = props.novelId
     embeddedImagesRef.current = props.textEmbeddedImages
     viewerFetchPromiseRef.current = null
     loadedImagesRef.current = {}
     chunkLoadStateRef.current = {}
-  } else if (props.textEmbeddedImages && Object.keys(props.textEmbeddedImages).length > 0) {
+  } else if (props.textEmbeddedImages && previousImages.current !== props.textEmbeddedImages) {
     embeddedImagesRef.current = {
       ...(embeddedImagesRef.current ?? {}),
       ...props.textEmbeddedImages,
     }
   }
+
+  previousImages.current = props.textEmbeddedImages
 
   // Build a full reader document. Used both by the structural memo below and
   // by crash recovery (with an explicit anchor + fresh owner generation).
@@ -521,21 +527,32 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
     [ensureEmbeddedImages, evictCachedImageUrl, props.novelId],
   )
 
+  const imagePositions = useMemo(() => {
+    const positions: number[] = []
+    chunks.forEach((chunk, index) => {
+      if ((chunk.type === "uploadedimage" || chunk.type === "pixivimage") && !offlineInitialImages[chunk.id]) {
+        positions.push(index)
+      }
+    })
+    return positions
+  }, [chunks, offlineInitialImages])
+
   // Async resolve & inject [uploadedimage:] and [pixivimage:] embedded images concurrently
   useEffect(() => {
-    if (htmlReadyGen !== activeGeneration) return
+    if (props.focused === false || htmlReadyGen !== activeGeneration || !imagePositions.length) return
     let cancelled = false
-    const imageChunks = chunks.filter(
-      (c) => (c.type === "uploadedimage" || c.type === "pixivimage") && !offlineInitialImages[c.id],
-    )
-    if (imageChunks.length === 0) return
-
-    const workerCount = Math.min(3, imageChunks.length)
-    let cursor = 0
-    const workers = Array.from({ length: workerCount }, async () => {
-      while (!cancelled && cursor < imageChunks.length) {
-        const chunk = imageChunks[cursor++]
-        if (!chunk) break
+    const pending = imagePositions.filter(index => !loadedImagesRef.current[chunks[index].id])
+    const takeNext = createImageQueue(pending)
+    const anchorId = currentChunkIdRef.current ?? initialJump?.chunkId
+    let initialIndex = anchorId ? chunks.findIndex(chunk => chunk.id === anchorId) : -1
+    if (initialIndex < 0 && initialJump && initialJump.page > 1) {
+      initialIndex = chunks.findIndex(chunk => chunk.id === `page-${initialJump.page}`)
+    }
+    const workers = Array.from({ length: Math.min(3, pending.length) }, async () => {
+      while (!cancelled) {
+        const index = takeNext(currentChunkIdxRef.current ?? Math.max(0, initialIndex))
+        if (index === undefined) break
+        const chunk = chunks[index]
         await loadImageChunk(chunk, { isActive: () => !cancelled })
       }
     })
@@ -544,7 +561,7 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
     return () => {
       cancelled = true
     }
-  }, [htmlReadyGen, activeGeneration, chunks, offlineInitialImages, loadImageChunk])
+  }, [props.focused, htmlReadyGen, activeGeneration, chunks, imagePositions, initialJump, loadImageChunk])
 
   const handleThemeChange = useCallback((next: NovelReaderThemeId) => {
     setReaderTheme(next)
@@ -968,7 +985,7 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
             chunks={chunks}
             contentVersion={contentVersion}
             translation={translation.snapshot}
-            currentChunkIndex={currentChunkIdxRef.current}
+            currentChunkIndex={currentChunkIdxRef.current ?? 0}
             currentPage={currentPage}
             initialTab={initialTab}
             onJump={handleJumpToAnchor}
@@ -1091,7 +1108,7 @@ export function NovelReaderScreen(props: Extract<Route, { name: "novelReader" }>
       contentVersion,
       offset: anchor.offset,
       quote: anchor.quote,
-      chunkIndex: currentChunkIdxRef.current,
+      chunkIndex: currentChunkIdxRef.current ?? 0,
     })
 
     const nextGeneration = ++ownerGenRef.current

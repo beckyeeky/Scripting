@@ -201,7 +201,6 @@ export async function prepareHistoryStorage(): Promise<void> {
   if (!FileManager.existsSync(dir)) {
     FileManager.createDirectorySync(dir, true)
   }
-  warmupHistoryStore()
 }
 
 function toStoredIllustData(illust: PixivIllustration): StoredIllustData {
@@ -272,19 +271,26 @@ function toStoredNovelData(novel: PixivNovel): StoredNovelData {
   }
 }
 
+// HistoryEntry 快照在内存中保持不可变，按对象引用缓存精简序列化形态，
+// 避免 15,000 条历史每次落盘时重复分配上万个临时对象与标签数组。
+const storedEntryCache = new WeakMap<HistoryEntry, StoredHistoryEntry>()
+
 export function toStoredEntry(entry: HistoryEntry): StoredHistoryEntry {
-  if (entry.kind === "illust") {
-    return {
-      kind: "illust",
-      viewedAt: entry.viewedAt,
-      illustration: toStoredIllustData(entry.illustration),
-    }
-  }
-  return {
-    kind: "novel",
-    viewedAt: entry.viewedAt,
-    novel: toStoredNovelData(entry.novel),
-  }
+  const cached = storedEntryCache.get(entry)
+  if (cached) return cached
+  const stored: StoredHistoryEntry = entry.kind === "illust"
+    ? {
+        kind: "illust",
+        viewedAt: entry.viewedAt,
+        illustration: toStoredIllustData(entry.illustration),
+      }
+    : {
+        kind: "novel",
+        viewedAt: entry.viewedAt,
+        novel: toStoredNovelData(entry.novel),
+      }
+  storedEntryCache.set(entry, stored)
+  return stored
 }
 
 function inflateIllust(data: StoredIllustData): PixivIllustration {

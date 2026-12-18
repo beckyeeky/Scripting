@@ -102,13 +102,15 @@ Android 详情页通过阅读路由传递一次性的全文或梗概操作，阅
 
 ## Android 移植架构（`apps/android/`，分支 `feat/android-app`）
 
-- **运行边界**：`apps/android/` 为 React Native `0.76.7` + Hermes + `@shopify/flash-list` + Kotlin（compileSdk 35 / targetSdk 34 / minSdk 24）独立工程；通过 `metro.config.js` 的 `watchFolders` 与 `extraNodeModules` 将 `"scripting"` 映射至无头运行时 `apps/android/src/scripting/index.ts`，在不改动 `Pix-Scripting/` 源码的前提下直接复用 `Pix-Scripting/src/{api,store,image,downloader,ugoira,platform,types.ts,config.ts}` 以及纯函数模块 `ui/{novelInlineMarkup,novelReaderRuntime,novelOfflineCapture,feedColumns}.ts`。
+- **运行边界**：`apps/android/` 为 React Native `0.76.7` + Hermes + `@shopify/flash-list` + Kotlin（compileSdk 35 / targetSdk 34 / minSdk 24）独立工程；通过 `metro.config.js` 的 `watchFolders` 与 `extraNodeModules` 将 `"scripting"` 映射至无头运行时 `apps/android/src/scripting/index.ts`，直接复用 `Pix-Scripting/src/{api,store,image,downloader,ugoira,platform,types.ts,config.ts}` 以及纯函数模块 `ui/{novelInlineMarkup,novelReaderRuntime,novelOfflineCapture,feedColumns}.ts`。
+- Android 启动时只准备历史目录，调用 `startBackgroundServices({ preloadHistory: false })`，按需读取各类历史。共享层按历史条目引用缓存精简快照，修改收藏等字段时要替换条目对象。
 - **Android 原生 UI 层（`apps/android/src/app/`）**：
   - `theme/`（`insets.ts`、`colors.ts`、`ThemeProvider.tsx`）：订阅 `PixSystemBridge.getWindowInsetsSync()` 与 `PixInsetsChanged`（含 `imeBottom`），提供 `effectiveBottomInset(insets) = bottom + imeBottom`、深浅色与自定义玻璃强调色及状态栏图标极性同步。
   - `navigation/`（`types.ts`、`routeParser.ts`、`NavContext.tsx`、`AppShell.tsx`）：5 Tab 独立导航栈与懒挂载保活、Pixiv/Pixivision 深链解析、与 `store/routeNavigation.ts` 桥接，以及单根 `BackHandler`（弹层优先 → 仅弹当前 Tab 栈 → 切回启动 Tab → 退出）。
   - `overlay/`（`OverlayHost.tsx`、`BookmarkDetailSheet.tsx`、`CommentsSheet.tsx`、`BlockWorkSheet.tsx`）：单一根级弹层宿主（零 RN `<Modal>` / `<SafeAreaView>`），统一承载 Sheet、ActionSheet、Dialog（桥接 `ScriptingDialog`）与 Toast。
-  - `components/`：`PixImage`（同步磁盘命中 + URL 键控防 FlashList 回收闪烁 + 损坏缓存重试剔除）、`IllustMasonryFeed`、`NovelFeedList`、`usePixivFeed`、`UserPreviewRow`、`ScreenHeader`、`ChipBar`、`FormControls`、`StateViews`。
+  - `components/`：`PixImage`（按 URL 和重试状态复用磁盘查询，主图命中时跳过预览查询 + URL 键控防 FlashList 回收闪烁 + 损坏缓存重试剔除）、`IllustMasonryFeed`、`NovelFeedList`、`usePixivFeed`、`UserPreviewRow`、`ScreenHeader`、`ChipBar`、`FormControls`、`StateViews`。
   - `screens/` 与 `features/{feeds,media,novel,account}/`：覆盖登录/网络设置、探索/排行/关注/搜索、插画详情/双指缩放图库/Ugoira 播放导出/Manga OCR/画师/特辑/系列/标签、小说详情/横竖排文库本 `PixNativeWebView` 阅读器/翻译与离线书库、我的/多账号/收藏/历史统计/下载管理/设置/AI 与 Grok OAuth/屏蔽/SauceNAO。
+  - `NovelReaderScreen` 依据当前 Tab 与栈顶状态调度插图。最多三路并发，每次取图按阅读锚点优先加载附近插图。切走后停止分配新任务，返回时跳过已加载图片。
   - `features/novel/novelSeriesTranslation.ts` 从完整系列目录按话调度共享翻译会话，把任务进度按账号和系列写到设备本地。每次继续翻译沿用任务语言，模型配置变化时重新确认。段落缓存由共享翻译会话管理，EPUB 导出读取同一缓存。页面失焦、应用进入后台或账号切换时暂停任务。
 - **无头 `"scripting"` 运行时（`apps/android/src/scripting/`）**：
   - `polyfills.ts` / `dataAndCrypto.ts`：完整 WHATWG `URL`/`URLSearchParams`、流式多字节 UTF-8 `TextDecoder`、`TextEncoder`、`AbortController`、`Data`（表驱动 Base64）、RFC 7578 `FormData`、CSPRNG 与 RFC 1321 MD5 / FIPS 180-4 SHA-256。

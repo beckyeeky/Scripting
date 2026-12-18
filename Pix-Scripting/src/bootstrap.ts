@@ -52,7 +52,7 @@ export async function bootstrapStorage() {
   }
 }
 
-export function startBackgroundServices() {
+export function startBackgroundServices({ preloadHistory = true } = {}) {
   // 后台错峰预热小组件数据池（延迟 3.5s 避让首屏与首图高优先级网络通道）
   if (widgetWarmupTimer != null) {
     clearTimeout(widgetWarmupTimer)
@@ -63,7 +63,7 @@ export function startBackgroundServices() {
   }, 3500)
 
   // 静默预热历史记录内存缓存
-  warmupHistoryStore()
+  if (preloadHistory) warmupHistoryStore()
 
   // 启动低频 iCloud 同步调度器 (5s启动延迟 + 15分钟周期)
   if (!stopSyncScheduler) {

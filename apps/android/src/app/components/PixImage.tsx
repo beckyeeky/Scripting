@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useMemo, useState } from "react"
 import {
   ActivityIndicator,
   Image,
@@ -113,8 +113,15 @@ export function PixImage({
   })
   const retryToken = url && retryState.url === url ? retryState.count : 0
 
-  const syncPrimaryPath = url && retryToken === 0 ? cachedFilePath(url) : null
-  const syncPreviewPath = previewUrl ? cachedFilePath(previewUrl) : null
+  // Scope disk probes to this cell binding. Recycled cells and retries need a fresh lookup.
+  const syncPrimaryPath = useMemo(
+    () => url && retryToken === 0 ? cachedFilePath(url) : null,
+    [url, retryToken],
+  )
+  const syncPreviewPath = useMemo(
+    () => previewUrl && !syncPrimaryPath ? cachedFilePath(previewUrl) : null,
+    [previewUrl, syncPrimaryPath],
+  )
 
   const [primaryState, setPrimaryState] = useState<UrlKeyedPath>(() => ({
     url: url ?? null,
@@ -146,7 +153,7 @@ export function PixImage({
 
   // Load preview underlay if not cached yet and primary isn't ready
   useEffect(() => {
-    const cached = previewUrl ? cachedFilePath(previewUrl) : null
+    const cached = syncPreviewPath
     setPreviewState({ url: previewUrl ?? null, path: cached, retryToken: 0 })
     if (!previewUrl || cached || syncPrimaryPath) return
     let active = true
@@ -160,7 +167,7 @@ export function PixImage({
     return () => {
       active = false
     }
-  }, [previewUrl, syncPrimaryPath, priority])
+  }, [previewUrl, syncPreviewPath, syncPrimaryPath, priority])
 
   // Load main target URL
   useEffect(() => {
@@ -174,7 +181,7 @@ export function PixImage({
     if (retryToken > 0) {
       evictCorruptCacheFile(cachedFilePath(url))
     } else {
-      const cached = cachedFilePath(url)
+      const cached = syncPrimaryPath
       if (cached) {
         setPrimaryState({ url, path: cached, retryToken: 0 })
         setReadyState({ url, retryToken: 0 })
@@ -213,7 +220,7 @@ export function PixImage({
     return () => {
       active = false
     }
-  }, [url, priority, retryToken])
+  }, [url, priority, retryToken, syncPrimaryPath])
 
   // Derive render-time values strictly for the current `url` to prevent FlashList stale flashes
   const activePrimaryPath = resolveUrlKeyedPath(url, syncPrimaryPath, primaryState, retryToken)
@@ -288,7 +295,6 @@ export function PixImage({
           style={[styles.retryOverlay, { backgroundColor: colors.fillStrong }]}
           onPress={() => {
             if (!url) return
-            evictCorruptCacheFile(cachedFilePath(url))
             setFailedState({ url: null, retryToken: -1 })
             setRetryState((prev) => ({
               url,

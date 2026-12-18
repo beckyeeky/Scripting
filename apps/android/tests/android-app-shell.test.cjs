@@ -933,3 +933,84 @@ test("Android 原生界面全量渲染烟测：LoginScreen、AppShell 与全部 
     fs.rmSync(tmpDoc, { recursive: true, force: true })
   }
 })
+
+test("阅读位置跳转后优先取最近插图，同距离优先向前阅读，每张只调度一次", () => {
+  const { createImageQueue } = loadTsModule(
+    path.resolve(__dirname, "../src/app/features/novel/novelImageQueue.ts"),
+  )
+  const positions = [1, 3, 8, 12, 100]
+  const take = createImageQueue(positions)
+  assert.equal(take(10), 12)
+  assert.equal(take(10), 8)
+  assert.equal(take(99), 100)
+  assert.equal(take(0), 1)
+  assert.equal(take(9), 3)
+  assert.equal(take(9), undefined)
+  assert.deepEqual(positions, [1, 3, 8, 12, 100])
+})
+
+test("共享历史存储准备只建目录，按需读取单一分类并复用未变更快照", async (t) => {
+  const original = global.FileManager
+  t.after(() => { global.FileManager = original })
+  const reads = []
+  global.FileManager = {
+    existsSync: () => true,
+    readAsStringSync(file) {
+      reads.push(file)
+      return "[]"
+    },
+  }
+  const history = loadTsModule(path.resolve(__dirname, "../../../Pix-Scripting/src/store/history.ts"), {
+    "./settings": {},
+    "./dataDirectory": { pixivHistoryDirectory: () => "/history" },
+    "./safeFile": { recoverFile() {} },
+    "./novelProgress": {},
+    "../api/session": { session: { userID: 1 } },
+    "./historySync": {},
+  })
+  await history.prepareHistoryStorage()
+  assert.deepEqual(reads, [])
+  history.loadKindEntries("novel")
+  history.loadKindEntries("novel")
+  assert.deepEqual(reads, ["/history/history_novel.json"])
+  const entry = { kind: "novel", viewedAt: 1, novel: { id: 2, is_bookmarked: false } }
+  const stored = history.toStoredEntry(entry)
+  assert.equal(history.toStoredEntry(entry), stored)
+  const updated = history.toStoredEntry({ ...entry, novel: { ...entry.novel, is_bookmarked: true } })
+  assert.equal(updated.novel.is_bookmarked, true)
+  assert.equal(stored.novel.is_bookmarked, false)
+})
+
+test("PixImage 主图命中时跳过预览，重复渲染不再查盘，复用单元格后重新检查", () => {
+  const probes = []
+  const memo = []
+  let cursor = 0
+  const { PixImage } = loadTsModule(pixImagePath, {
+    react: {
+      createElement: () => null,
+      useEffect: fn => fn(),
+      useState: value => [typeof value === "function" ? value() : value, () => {}],
+      useMemo(fn, deps) {
+        const index = cursor++
+        if (!memo[index] || deps.some((dep, i) => dep !== memo[index].deps[i])) {
+          memo[index] = { deps, value: fn() }
+        }
+        return memo[index].value
+      },
+    },
+    "react-native": { StyleSheet: { create: styles => styles } },
+    "../../../../../Pix-Scripting/src/image/imageLoader": {
+      cachedFilePath(url) {
+        probes.push(url)
+        return "/cache/" + url
+      },
+    },
+    "../../scripting/hostGlobals": {},
+    "../theme/ThemeProvider": { useAppTheme: () => ({ colors: {} }) },
+  })
+  for (const url of ["a", "a", "b", "a"]) {
+    cursor = 0
+    PixImage({ url, previewUrl: "preview" })
+  }
+  assert.deepEqual(probes, ["a", "b", "a"])
+})

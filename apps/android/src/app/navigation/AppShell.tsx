@@ -73,7 +73,7 @@ function renderRouteScreen(route: Route, focused: boolean): React.ReactNode {
     case "novel":
       return <NovelDetailScreen novelID={route.id} seed={route.seed} />
     case "novelReader":
-      return <NovelReaderScreen {...route} />
+      return <NovelReaderScreen {...route} focused={focused} />
     case "user":
       return <UserDetailScreen userID={route.id} seed={route.seed} />
     case "userWorks":
