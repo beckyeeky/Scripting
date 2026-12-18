@@ -165,7 +165,7 @@ import {
   novelTranslationExportIssue,
 } from "../store/novelExport"
 import { cleanHtmlCaption } from "../api/aiService"
-import { requestPixivRoute } from "../store/routeNavigation"
+import { renderDestination, requestPixivRoute } from "../store/routeNavigation"
 import { AppNavigationLink, useDualRoute } from "./DualRouteContext"
 import { getActiveZoomNamespace } from "./NavigationZoomContext"
 
@@ -2267,13 +2267,7 @@ export function NovelDetailView(props: { novelID: number }) {
             ) : null}
 
             {/* 简介卡片 */}
-            <VStack
-              alignment="leading"
-              spacing={8}
-              padding={14}
-              glassEffect={appGlass({ type: "rect", cornerRadius: 16 })}
-              frame={{ maxWidth: "infinity" }}
-            >
+            <VStack alignment="leading" spacing={6} frame={{ maxWidth: "infinity" }}>
               <HStack spacing={6} alignment="center" frame={{ maxWidth: "infinity" }}>
                 <Text font="subheadline" fontWeight="semibold" foregroundStyle="secondaryLabel">
                   简介
@@ -2303,26 +2297,44 @@ export function NovelDetailView(props: { novelID: number }) {
                   />
                 ) : null}
               </HStack>
-              {displayedCaption ? (
-                <ExpandableIntroduction text={displayedCaption} />
+              {Boolean(translatedMode && translation?.translatedCaption ? translation.translatedCaption.trim() : cleanedCaption) ? (
+                <ExpandableIntroduction
+                  caption={displayedCaption ?? ""}
+                  routeDestination={renderDestination}
+                />
               ) : (
-                <Text font="footnote" foregroundStyle="secondaryLabel">
-                  （暂无简介）
-                </Text>
+                <VStack
+                  alignment="leading"
+                  padding={12}
+                  glassEffect={appGlass({ type: "rect", cornerRadius: 14 })}
+                  frame={{ maxWidth: "infinity" }}
+                >
+                  <Text font="footnote" foregroundStyle="secondaryLabel">
+                    （暂无简介）
+                  </Text>
+                </VStack>
               )}
             </VStack>
 
-            {/* 标签与完整作品信息入口 */}
+            {/* 标签 */}
             {Array.isArray(current.tags) && current.tags.length > 0 ? (
-              <FlowLayout spacing={6}>
-                {current.tags.map((tag) => (
-                  <TagChip
-                    key={tag.name}
-                    tag={tag}
-                    onTap={() => void requestPixivRoute(`tag:${tag.name}:novel`)}
-                  />
-                ))}
-              </FlowLayout>
+              <VStack alignment="leading" spacing={6} frame={{ maxWidth: "infinity" }}>
+                <Text font="subheadline" fontWeight="semibold" foregroundStyle="secondaryLabel">
+                  标签
+                </Text>
+                <FlowLayout spacing={4}>
+                  {current.tags.map((tag) => (
+                    <TagChip
+                      key={tag.name}
+                      name={tag.name}
+                      tagName={tag.name}
+                      translatedName={tag.translated_name ?? undefined}
+                      value={`novelTag:${encodeURIComponent(tag.name)}`}
+                      compact
+                    />
+                  ))}
+                </FlowLayout>
+              </VStack>
             ) : null}
 
             {!text ? (

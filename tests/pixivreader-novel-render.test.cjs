@@ -355,6 +355,7 @@ function mountNovelDetail(options = {}) {
     },
     "../store/userFollow": {
       ...autoModule(["getUserFollowRestrict", "isUserFollowed", "notifyUserFollowChanged", "onUserFollowChanged", "recordUserFollowed"]),
+      getEffectiveFollowState: (_id, isFollowed = false) => ({ followed: Boolean(isFollowed), restrict: null }),
       isUserFollowed: () => false,
       getUserFollowRestrict: () => null,
     },
@@ -708,7 +709,15 @@ test("小说详情采用两层结构：完整详情页直接展示作者与相�
   assert.equal(findNodes(detailLayer, "NovelAuthorCard").length, 1)
   assert.equal(findNodes(detailLayer, "RelatedNovelsSection").length, 1)
   assert.ok(findNodes(detailLayer, "Text").some((n) => JSON.stringify(n.props.children).includes("译文标题")))
-  assert.ok(findNodes(detailLayer, "ExpandableIntroduction").some((n) => n.props.text === "译文简介"))
+  assert.ok(
+    findNodes(detailLayer, "ExpandableIntroduction").some(
+      (n) =>
+        n.props.caption === "译文简介" &&
+        typeof n.props.routeDestination === "function" &&
+        n.props.text === undefined
+    ),
+    "简介应传入 caption 与 routeDestination，而非失效的 text"
+  )
 
   const tree = harness.runtime.render()
   assert.equal(
@@ -744,6 +753,115 @@ test("小说详情采用两层结构：完整详情页直接展示作者与相�
   const backToDetail = renderContent()
   assert.equal(findNodes(backToDetail, "NovelReaderView").length, 0)
   assert.equal(findNodes(backToDetail, "NovelAuthorCard").length, 1)
+})
+
+test("小说详情第一层向 TagChip 与 ExpandableIntroduction 传入有效协议参数且可被真实组件渲染", async () => {
+  const harness = mountNovelDetail({
+    detail: {
+      id: 99,
+      title: "带标签的小说",
+      caption: "<p>测试简介</p>",
+      tags: [
+        { name: "オリジナル", translated_name: "原创" },
+        { name: "SF", translated_name: null },
+      ],
+      create_date: "2026-12-01T00:00:00+09:00",
+      page_count: 1,
+      text_length: 1200,
+      total_view: 100,
+      total_bookmarks: 20,
+      is_bookmarked: false,
+      user: { id: 7, name: "作者", is_followed: false, profile_image_urls: { medium: null } },
+      series: {},
+    },
+    viewer: { text: "第一段正文", textEmbeddedImages: undefined },
+  })
+  harness.mount({ novelID: 99 })
+  harness.runtime.runEffects()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  const scroll = findNodes(harness.runtime.render(), "ScrollViewReader")[0]
+  const renderScroll = [scroll.props.children].flat().find((child) => typeof child === "function")
+  const detailLayer = renderScroll({ scrollTo() {} })
+
+  const tagNodes = findNodes(detailLayer, "TagChip")
+  assert.equal(tagNodes.length, 2, "第一层详情应渲染全部标签")
+  assert.deepEqual(
+    tagNodes.map((n) => ({
+      name: n.props.name,
+      tagName: n.props.tagName,
+      translatedName: n.props.translatedName,
+      value: n.props.value,
+      compact: n.props.compact,
+      hasLegacyTag: "tag" in n.props,
+      hasLegacyOnTap: "onTap" in n.props,
+    })),
+    [
+      {
+        name: "オリジナル",
+        tagName: "オリジナル",
+        translatedName: "原创",
+        value: "novelTag:%E3%82%AA%E3%83%AA%E3%82%B8%E3%83%8A%E3%83%AB",
+        compact: true,
+        hasLegacyTag: false,
+        hasLegacyOnTap: false,
+      },
+      {
+        name: "SF",
+        tagName: "SF",
+        translatedName: undefined,
+        value: "novelTag:SF",
+        compact: true,
+        hasLegacyTag: false,
+        hasLegacyOnTap: false,
+      },
+    ]
+  )
+
+  const introNodes = findNodes(detailLayer, "ExpandableIntroduction")
+  assert.equal(introNodes.length, 1)
+  assert.equal(introNodes[0].props.caption, "<p>测试简介</p>")
+  assert.equal(typeof introNodes[0].props.routeDestination, "function")
+  assert.equal(introNodes[0].props.text, undefined)
+
+  // 将捕获到的 props 直接喂给真实的 TagChip 与 ExpandableIntroduction 验证非空渲染
+  const realRuntime = createHookRuntime()
+  const uiScripting = {
+    ...hostViewStubs(["Button", "Group", "HStack", "Image", "NavigationLink", "Text", "VStack"]),
+    Device: { isiPad: false, isLandscape: false, screen: { width: 390, height: 844 } },
+    useMemo: (...a) => realRuntime.hooks.useMemo(...a),
+    useState: (...a) => realRuntime.hooks.useState(...a),
+  }
+  const { TagChip } = loadTsModule("Pix-Scripting/src/ui/components/TagChip.tsx", {
+    scripting: uiScripting,
+    "../DualRouteContext": { AppNavigationLink: "AppNavigationLink" },
+    "../../store/blocklist": { blockTag: () => {} },
+    "./TagPreview": { TagPreview: "TagPreview" },
+  })
+  const formatUtils = loadTsModule("Pix-Scripting/src/ui/components/formatUtils.ts", {
+    scripting: uiScripting,
+    "../../store/routeNavigation": { requestPixivRoute: () => {} },
+  })
+  const { ExpandableIntroduction } = loadTsModule("Pix-Scripting/src/ui/components/ExpandableIntroduction.tsx", {
+    scripting: uiScripting,
+    "./glass": { appGlass: (s) => s },
+    "./LinkedDescription": { LinkedDescription: "LinkedDescription" },
+    "./formatUtils": formatUtils,
+  })
+
+  const renderedTag = TagChip(tagNodes[0].props)
+  assert.ok(renderedTag, "真实 TagChip 不应返回空")
+  const navLink = findNodes(renderedTag, "AppNavigationLink")[0]
+  assert.equal(navLink.props.value, "novelTag:%E3%82%AA%E3%83%AA%E3%82%B8%E3%83%8A%E3%83%AB")
+  const textTexts = findNodes(renderedTag, "Text").map((n) => [n.props.children].flat().join(""))
+  assert.deepEqual(textTexts, ["#", "オリジナル", "原创"])
+
+  const renderedIntro = realRuntime.mount(ExpandableIntroduction, introNodes[0].props)
+  assert.ok(renderedIntro, "真实 ExpandableIntroduction 不应返回 null")
+  const linkedDesc = findNodes(renderedIntro, "LinkedDescription")[0]
+  assert.equal(linkedDesc.props.html, "<p>测试简介</p>")
+  assert.equal(linkedDesc.props.routeDestination, introNodes[0].props.routeDestination)
 })
 
 test("小说竖排：NovelReaderView 进入竖向引擎并透传续读锚点与控制器通道", async () => {

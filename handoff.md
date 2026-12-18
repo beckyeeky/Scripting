@@ -1,5 +1,12 @@
 # 项目交接
 
+## 2026-12-18：修复小说详情第一层标签与简介不显示（本地未提交，未推送）
+
+- 修复 [Pix-Scripting/src/ui/NovelDetail.tsx](Pix-Scripting/src/ui/NovelDetail.tsx) 第一层详情页的参数错配：将 `<TagChip>` 的无效 `tag`/`onTap` 修复为 `name`、`tagName`、`translatedName`、`value="novelTag:${encodeURIComponent(tag.name)}"` 与 `compact`，补齐「标签」标题与 `FlowLayout` 展示；将 `<ExpandableIntroduction>` 的无效 `text` 修复为 `caption` 与 `routeDestination={renderDestination}`，并移除与组件内置玻璃框重复的外层 `glassEffect` 包裹。
+- 在 [tests/pixivreader-novel-render.test.cjs](tests/pixivreader-novel-render.test.cjs) 更新两层入口测试并新增回归用例：校验 `TagChip` 与 `ExpandableIntroduction` 的协议 props 并在真实组件渲染下输出非空节点（含 `#`、译名、`novelTag:` 路由值与 `LinkedDescription` 参数）。
+- 桌面回归：`npm test`（249/249 通过）、`node scripts/syntax-check.cjs`（210 个 TS/TSX 文件 0 语法错误）、`git diff --check`（无空白错误）。
+- 当前改动在工作区尚未提交与推送；待真机在 iPhone/iPad 验收：点击小说详情标签跳转 `novelTag:` 信息流、长按标签弹出预览/百科/复制/屏蔽菜单、以及长简介的展开与收起交互。
+
 ## 2026-12-15：合并上游 1.8.52 与小说两层入口重构（本地已提交，未推送）
 
 - 已将 `main` 快进至 `upstream/main`（`cb62fa7`，Pix-Scripting 1.8.52），合并合入 `feature/pixivreader-port` 并在本地完成合并提交，保留 PixivReader 双引擎阅读（`NovelReader.tsx`、`NovelImmersiveReader.tsx`）、AI 翻译、离线书库、目录/检索、EPUB/TXT 导出、跨设备同步、Grok OAuth 与 8,000+ 字筛选等既有能力；包元数据与 `Release/Pix-Scripting.scripting` 维持 `1.8.38.5`（`remoteResource.url` 指向 `feature/pixivreader-port`），待推送后由 CI 自动递增发布 `1.8.52.1`。
